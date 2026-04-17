@@ -1,0 +1,1797 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+import sys
+import copy
+import os
+import math
+import numpy as np
+import tempfile
+from math import pi
+from PyQt5.QtWidgets import (
+    QApplication,
+    QMainWindow,
+    QWidget,
+    QFrame,
+    QVBoxLayout,
+    QHBoxLayout,
+    QPushButton,
+    QListWidget,
+    QListWidgetItem,
+    QFileDialog,
+    QLabel,
+    QLineEdit,
+    QGridLayout,
+    QGroupBox,
+    QMessageBox,
+    QSlider,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QCheckBox,
+    QDialog,
+    QTableWidget,
+    QTableWidgetItem,
+    QHeaderView,
+    QComboBox,
+    QScrollArea,
+    QDesktopWidget,
+)
+from xml_editor import XMLEditor
+from mdh_dialog import MDHDialog
+from decomp_dialog import DecompDialog
+from PyQt5.QtCore import Qt, QUrl
+from PyQt5.QtGui import QDragEnterEvent, QDropEvent
+try:
+    from PyQt5 import sip
+except ImportError:
+    import sip
+from vtk.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
+import vtk
+
+from urdf_parser import URDFParser
+from urdf_vtk_model import URDFModel
+from simplify_mesh import create_detailed_approximation
+
+
+class DragDropVTKWidget(QVTKRenderWindowInteractor):
+    """Custom VTK widget that supports drag-and-drop of URDF files"""
+    
+    def __init__(self, parent=None):
+        super().__init__()
+        self.parent_viewer = parent
+        self.setAcceptDrops(True)
+    
+    def dragEnterEvent(self, event: QDragEnterEvent):
+        """Handle drag enter event"""
+        if event.mimeData().hasUrls():
+            # Check if any of the dragged files is a URDF file
+            for url in event.mimeData().urls():
+                if url.isLocalFile():
+                    file_path = url.toLocalFile()
+                    if file_path.lower().endswith('.urdf'):
+                        event.acceptProposedAction()
+                        return
+        event.ignore()
+    
+    def dropEvent(self, event: QDropEvent):
+        """Handle drop event"""
+        if event.mimeData().hasUrls():
+            for url in event.mimeData().urls():
+                if url.isLocalFile():
+                    file_path = url.toLocalFile()
+                    if file_path.lower().endswith('.urdf'):
+                        # Load the URDF file
+                        if self.parent_viewer:
+                            self.parent_viewer.load_urdf_file(file_path)
+                        event.acceptProposedAction()
+                        return
+        event.ignore()
+
+
+class URDFViewer(QMainWindow):
+    """Main application window for URDF viewer"""
+
+    def __init__(self):
+        super().__init__()
+        self.current_language = "en"
+        self.models = []  # List to store loaded URDF models
+        self.models_collision = []
+        self.chains = []  # List to store kinematic chains
+        self.mdh_frames_actors = []  # List to store DH/MDH frame actors
+        self.mdh_text_actors = []  # List to store DH/MDH frame text actors
+        self.current_dh_frame_convention = "mdh"
+        self.selected_chain = None  # Currently selected chain
+        self.selected_chain_index = 0  # Index of the currently selected chain
+        self.current_urdf_file = None  # Path to the currently loaded URDF file
+        self.collision_mesh_files = None
+        
+        self.joint_sliders = []  # List to store joint angle sliders
+        self.joint_values = []  # List to store joint angle values
+        self.revolute_joints = []  # List to store revolute joints
+        self.joint_value_labels = []  # List to store joint value labels
+        self.display_in_degrees = False  # False: rad, True: deg
+        self.dh_tools_window = None
+        self.init_ui()
+        
+
+    def init_ui(self):
+        """Initialize the user interface"""
+        self._ui_ready = False
+        self.setWindowTitle("URDFly")
+        self.apply_app_style()
+        
+        # Set window size
+        window_width = 1420
+        window_height = 900
+        
+        # Get screen size and calculate center position
+        screen = QDesktopWidget().availableGeometry()
+        x = screen.x() + (screen.width() - window_width) // 2
+        y = screen.y() + (screen.height() - window_height) // 2
+        
+        # Set window geometry to be centered on screen
+        self.setGeometry(x, y, window_width, window_height)
+
+        # Create central widget and main layout
+        central_widget = QWidget()
+        central_widget.setObjectName("CentralWidget")
+        main_layout = QHBoxLayout(central_widget)
+        main_layout.setContentsMargins(18, 18, 18, 18)
+        main_layout.setSpacing(18)
+
+        # Create left panel for controls
+        left_panel = QWidget()
+        left_panel.setObjectName("SidePanel")
+        left_layout = QVBoxLayout(left_panel)
+        left_layout.setContentsMargins(18, 18, 18, 18)
+        left_layout.setSpacing(14)
+        left_scroll_content = QWidget()
+        left_scroll_layout = QVBoxLayout(left_scroll_content)
+        left_scroll_layout.setContentsMargins(0, 0, 0, 0)
+        left_scroll_layout.setSpacing(14)
+        left_scroll_area = QScrollArea()
+        left_scroll_area.setObjectName("InnerSideScroll")
+        left_scroll_area.setWidgetResizable(True)
+        left_scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        left_scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        left_scroll_area.setFrameShape(QFrame.NoFrame)
+        left_scroll_area.setWidget(left_scroll_content)
+        
+        # Create right panel for joint controls
+        right_panel = QWidget()
+        right_panel.setObjectName("SidePanel")
+        right_layout = QVBoxLayout(right_panel)
+        right_layout.setContentsMargins(18, 18, 18, 18)
+        right_layout.setSpacing(14)
+        right_scroll_content = QWidget()
+        right_scroll_layout = QVBoxLayout(right_scroll_content)
+        right_scroll_layout.setContentsMargins(0, 0, 0, 0)
+        right_scroll_layout.setSpacing(14)
+        right_scroll_area = QScrollArea()
+        right_scroll_area.setObjectName("InnerSideScroll")
+        right_scroll_area.setWidgetResizable(True)
+        right_scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        right_scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        right_scroll_area.setFrameShape(QFrame.NoFrame)
+        right_scroll_area.setWidget(right_scroll_content)
+
+        # Wrap both side panels in scroll areas so tall content stays usable
+        left_scroll = QScrollArea()
+        left_scroll.setObjectName("SideScroll")
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        left_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        left_scroll.setFrameShape(QFrame.NoFrame)
+        left_scroll.setWidget(left_panel)
+
+        right_scroll = QScrollArea()
+        right_scroll.setObjectName("SideScroll")
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        right_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        right_scroll.setFrameShape(QFrame.NoFrame)
+        right_scroll.setWidget(right_panel)
+
+        # Create center panel for 3D view
+        center_panel = QWidget()
+        center_panel.setObjectName("CenterPanel")
+        center_layout = QVBoxLayout(center_panel)
+        center_layout.setContentsMargins(12, 12, 12, 12)
+        center_layout.setSpacing(10)
+
+        # Left panel header
+        app_title = QLabel("URDFly")
+        app_title.setObjectName("AppTitle")
+        app_subtitle = QLabel("Inspect robots, tune joints, and work with DH tools")
+        app_subtitle.setObjectName("AppSubtitle")
+        app_subtitle.setWordWrap(True)
+        left_layout.addWidget(app_title)
+        left_layout.addWidget(app_subtitle)
+        language_row = QHBoxLayout()
+        self.language_label = QLabel("Language")
+        self.language_combo = QComboBox()
+        self.language_combo.blockSignals(True)
+        self.language_combo.addItem("English", "en")
+        self.language_combo.addItem("中文", "zh")
+        self.language_combo.blockSignals(False)
+        self.language_combo.currentIndexChanged.connect(self.on_language_changed)
+        language_row.addWidget(self.language_label)
+        language_row.addWidget(self.language_combo)
+        left_layout.addLayout(language_row)
+        self.session_summary = QLabel("No robot loaded yet")
+        self.session_summary.setObjectName("StatusCard")
+        self.session_summary.setWordWrap(True)
+        left_layout.addWidget(self.session_summary)
+        
+        # Create chain selection combo box
+        self.structure_group = QGroupBox("Model")
+        chain_selection_layout = QVBoxLayout()
+        chain_selection_layout.setSpacing(8)
+        self.chain_label = QLabel("Chain")
+        chain_selection_layout.addWidget(self.chain_label)
+        self.chain_combo = QComboBox()
+        self.chain_combo.currentIndexChanged.connect(self.on_chain_selected)
+        chain_selection_layout.addWidget(self.chain_combo)
+        
+        # Create link list widget
+        self.links_label = QLabel("Links")
+        chain_selection_layout.addWidget(self.links_label)
+        self.link_list = QListWidget()
+        self.link_list.setSelectionMode(QListWidget.SingleSelection)
+        self.link_list.itemSelectionChanged.connect(self.on_link_selection_changed)
+        chain_selection_layout.addWidget(self.link_list)
+        
+        self.structure_group.setLayout(chain_selection_layout)
+
+        # Create button for opening URDF file
+        self.btn_open = QPushButton("Load URDF")
+        self.btn_open.setObjectName("PrimaryButton")
+        self.btn_open.clicked.connect(self.open_urdf_file)
+        
+        # Create Edit button
+        self.btn_edit = QPushButton("Edit Model")
+        self.btn_edit.clicked.connect(self.edit_urdf_file)
+        self.btn_edit.setToolTip("Open the current URDF file in an XML editor")
+
+        # Create MDH button
+        self.btn_mdh = QPushButton("DH Tools")
+        self.btn_mdh.clicked.connect(self.show_mdh_parameters)
+        
+        self.btn_decomp = QPushButton("Collision Approx")
+        self.btn_decomp.clicked.connect(self.decompose_collision_meshes)
+
+        self.btn_set_joints = QPushButton("Pose Input")
+        self.btn_set_joints.clicked.connect(self.open_set_joints_dialog)
+
+        self.quick_group = QGroupBox("Quick Start")
+        quick_layout = QVBoxLayout()
+        quick_layout.setSpacing(10)
+        quick_layout.addWidget(self.btn_open)
+        quick_layout.addWidget(self.btn_set_joints)
+        self.quick_group.setLayout(quick_layout)
+
+        self.analysis_group = QGroupBox("Analysis")
+        analysis_layout = QVBoxLayout()
+        analysis_layout.setSpacing(10)
+        analysis_layout.addWidget(self.btn_mdh)
+        self.analysis_group.setLayout(analysis_layout)
+
+        self.advanced_group = QGroupBox("Advanced")
+        advanced_layout = QVBoxLayout()
+        advanced_layout.setSpacing(10)
+        advanced_layout.addWidget(self.btn_edit)
+        advanced_layout.addWidget(self.btn_decomp)
+        self.advanced_group.setLayout(advanced_layout)
+
+        # Create transparency controls
+        self.view_group = QGroupBox("View")
+        transparency_layout = QVBoxLayout()
+        transparency_layout.setSpacing(10)
+
+        # Transparency slider
+        self.opacity_label = QLabel("Robot Opacity")
+        transparency_layout.addWidget(self.opacity_label)
+        self.transparency_slider = QSlider(Qt.Horizontal)
+        self.transparency_slider.setMinimum(0)
+        self.transparency_slider.setMaximum(100)
+        self.transparency_slider.setValue(100)  # Default to fully opaque
+        self.transparency_slider.setTickPosition(QSlider.TicksBelow)
+        self.transparency_slider.setTickInterval(10)
+        self.transparency_slider.valueChanged.connect(self.apply_transparency)
+        transparency_layout.addWidget(self.transparency_slider)
+
+        self.view_group.setLayout(transparency_layout)
+
+        # Create checkboxes for frame visibility
+        self.visibility_group = QGroupBox("Overlays")
+        visibility_layout = QVBoxLayout()
+        visibility_layout.setSpacing(8)
+        
+        self.cb_link_frames = QCheckBox("Link Frames")
+        self.cb_link_frames.setChecked(True)
+        self.cb_link_frames.stateChanged.connect(self.toggle_link_frames)
+        
+        self.cb_mdh_frames = QCheckBox("DH Frames")
+        self.cb_mdh_frames.setChecked(False)
+        self.cb_mdh_frames.stateChanged.connect(self.toggle_mdh_frames)
+
+        self.dh_frame_combo = QComboBox()
+        self.dh_frame_combo.addItem("MDH Frames", "mdh")
+        self.dh_frame_combo.addItem("Standard DH Frames", "standard")
+        self.dh_frame_combo.currentIndexChanged.connect(self.on_dh_frame_convention_changed)
+        self.dh_frame_combo.setEnabled(False)
+
+        self.cb_xray_frames = QCheckBox("X-Ray With Frames")
+        self.cb_xray_frames.setChecked(True)
+        self.cb_xray_frames.stateChanged.connect(self.on_frame_visibility_options_changed)
+        
+        self.cb_collision = QCheckBox("Collision Meshes")
+        self.cb_collision.setChecked(True)
+        self.cb_collision.stateChanged.connect(self.toggle_collision)
+        
+        visibility_layout.addWidget(self.cb_link_frames)
+        visibility_layout.addWidget(self.cb_mdh_frames)
+        visibility_layout.addWidget(self.dh_frame_combo)
+        visibility_layout.addWidget(self.cb_xray_frames)
+        visibility_layout.addWidget(self.cb_collision)
+
+        self.visibility_group.setLayout(visibility_layout)
+
+        # Add widgets to left panel
+        left_scroll_layout.addWidget(self.structure_group)
+        left_scroll_layout.addWidget(self.quick_group)
+        left_scroll_layout.addWidget(self.analysis_group)
+        left_scroll_layout.addWidget(self.advanced_group)
+        left_scroll_layout.addWidget(self.view_group)
+        left_scroll_layout.addWidget(self.visibility_group)
+        left_scroll_layout.addStretch()
+        left_layout.addWidget(left_scroll_area, 1)
+
+        # Add current file label at the bottom of left panel
+        self.current_file_label = QLabel("Current File: None")
+        self.current_file_label.setWordWrap(True)
+        self.current_file_label.setAlignment(Qt.AlignLeft | Qt.AlignBottom)
+        self.current_file_label.setObjectName("FooterNote")
+        left_layout.addWidget(self.current_file_label)
+
+        # Set fixed width for left panel
+        left_scroll.setFixedWidth(376)
+
+        # Create VTK widget for 3D visualization with drag-and-drop support
+        self.vtk_widget = DragDropVTKWidget(self)
+        self.vtk_widget.setObjectName("Viewport")
+
+        viewport_header = QFrame()
+        viewport_header.setObjectName("ViewportHeader")
+        viewport_header_layout = QHBoxLayout(viewport_header)
+        viewport_header_layout.setContentsMargins(14, 10, 14, 10)
+        viewport_header_layout.setSpacing(12)
+        viewport_title_box = QVBoxLayout()
+        viewport_title_box.setSpacing(2)
+        self.viewport_title = QLabel("Viewport")
+        self.viewport_title.setObjectName("SectionTitle")
+        self.viewport_subtitle = QLabel("Drag a `.urdf` file here or use Load URDF to open a robot")
+        self.viewport_subtitle.setObjectName("SectionSubtitle")
+        self.viewport_subtitle.setWordWrap(True)
+        viewport_title_box.addWidget(self.viewport_title)
+        viewport_title_box.addWidget(self.viewport_subtitle)
+        viewport_header_layout.addLayout(viewport_title_box)
+        viewport_header_layout.addStretch()
+        self.btn_view_link_frames = QPushButton("Links")
+        self.btn_view_link_frames.setObjectName("ViewportToggle")
+        self.btn_view_link_frames.setCheckable(True)
+        self.btn_view_link_frames.setChecked(True)
+        self.btn_view_link_frames.clicked.connect(
+            lambda checked: self.cb_link_frames.setChecked(checked)
+        )
+        self.btn_view_dh_frames = QPushButton("DH")
+        self.btn_view_dh_frames.setObjectName("ViewportToggle")
+        self.btn_view_dh_frames.setCheckable(True)
+        self.btn_view_dh_frames.setChecked(False)
+        self.btn_view_dh_frames.clicked.connect(
+            lambda checked: self.cb_mdh_frames.setChecked(checked)
+        )
+        self.btn_view_collision = QPushButton("Collision")
+        self.btn_view_collision.setObjectName("ViewportToggle")
+        self.btn_view_collision.setCheckable(True)
+        self.btn_view_collision.setChecked(True)
+        self.btn_view_collision.clicked.connect(
+            lambda checked: self.cb_collision.setChecked(checked)
+        )
+        viewport_header_layout.addWidget(self.btn_view_link_frames)
+        viewport_header_layout.addWidget(self.btn_view_dh_frames)
+        viewport_header_layout.addWidget(self.btn_view_collision)
+        center_layout.addWidget(viewport_header)
+        center_layout.addWidget(self.vtk_widget, 1)
+
+        # Create a scroll area for joint controls
+        joint_scroll_area = QScrollArea()
+        joint_scroll_area.setWidgetResizable(True)
+        joint_scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        joint_scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        
+        # Create a widget to hold all joint controls
+        self.joint_container = QWidget()
+        self.joint_layout = QVBoxLayout(self.joint_container)
+        self.joint_layout.setContentsMargins(6, 6, 6, 6)
+        self.joint_layout.setSpacing(12)
+        
+        # Add a label explaining the sliders
+        self.joint_label = QLabel("Adjust joint angles")
+        self.joint_label.setObjectName("SectionSubtitle")
+        self.joint_layout.addWidget(self.joint_label)
+        
+        # We'll add sliders dynamically when a URDF is loaded
+        
+        # Set the container as the scroll area's widget
+        joint_scroll_area.setWidget(self.joint_container)
+        
+        # Create a group box to contain the scroll area
+        self.joint_group = QGroupBox("Pose")
+        joint_group_layout = QVBoxLayout(self.joint_group)
+        joint_group_layout.setSpacing(12)
+        
+        # Add reset and random buttons
+        buttons_layout = QHBoxLayout()
+        buttons_layout.setSpacing(8)
+        btn_reset = QPushButton("Reset")
+        btn_reset.clicked.connect(self.reset_joints)
+        btn_random = QPushButton("Random")
+        btn_random.clicked.connect(self.randomize_joints)
+        buttons_layout.addWidget(btn_reset)
+        buttons_layout.addWidget(btn_random)
+        # Units toggle next to Reset/Random
+        self.units_combo = QComboBox()
+        self.units_combo.addItems(["rad", "deg"])
+        self.units_combo.setCurrentText("rad")
+        self.units_combo.currentTextChanged.connect(self.on_units_changed)
+        buttons_layout.addWidget(self.units_combo)
+        joint_group_layout.addLayout(buttons_layout)
+        
+        joint_group_layout.addWidget(joint_scroll_area)
+        
+        # Add joint group to right panel
+        self.joints_title = QLabel("Joint Pose")
+        self.joints_title.setObjectName("AppTitle")
+        self.joints_subtitle = QLabel("Use sliders, units, and quick actions to pose the robot")
+        self.joints_subtitle.setObjectName("AppSubtitle")
+        self.joints_subtitle.setWordWrap(True)
+        right_layout.addWidget(self.joints_title)
+        right_layout.addWidget(self.joints_subtitle)
+        right_scroll_layout.addWidget(self.joint_group)
+        right_scroll_layout.addStretch()
+        right_layout.addWidget(right_scroll_area, 1)
+        
+        # Set fixed width for right panel
+        right_scroll.setFixedWidth(376)
+
+        # Add panels to main layout
+        main_layout.addWidget(left_scroll)
+        main_layout.addWidget(center_panel, 1)
+        main_layout.addWidget(right_scroll)
+
+        # Set central widget
+        self.setCentralWidget(central_widget)
+
+        # Set up VTK rendering
+        self.renderer = vtk.vtkRenderer()
+        self.renderer.SetGradientBackground(True)
+        self.renderer.SetBackground(0.96, 0.97, 0.99)
+        self.renderer.SetBackground2(0.86, 0.90, 0.95)
+        self.vtk_widget.GetRenderWindow().AddRenderer(self.renderer)
+
+        # Set up interactor
+        self.interactor = self.vtk_widget.GetRenderWindow().GetInteractor()
+
+        # Configure interactor style for rotation with left mouse button
+        style = vtk.vtkInteractorStyleTrackballCamera()
+        self.interactor.SetInteractorStyle(style)
+
+        # Initialize interactor
+        self.interactor.Initialize()
+
+        # Add world axes for reference
+        # self.add_world_axes()
+
+        # Start the interactor
+        self.interactor.Start()
+        self._ui_ready = True
+        self.retranslate_ui()
+
+    def tr_text(self, en, zh):
+        return zh if self.current_language == "zh" else en
+
+    def _qt_alive(self, name):
+        widget = getattr(self, name, None)
+        if widget is None:
+            return None
+        try:
+            if sip.isdeleted(widget):
+                return None
+        except Exception:
+            return None
+        return widget
+
+    def on_language_changed(self, *_args):
+        if not getattr(self, "_ui_ready", False):
+            return
+        language_combo = self._qt_alive("language_combo")
+        if language_combo is None:
+            return
+        self.current_language = language_combo.currentData()
+        self.retranslate_ui()
+        if self.dh_tools_window is not None:
+            try:
+                if sip.isdeleted(self.dh_tools_window):
+                    self.dh_tools_window = None
+                    return
+                self.dh_tools_window.current_language = self.current_language
+                self.dh_tools_window.retranslate_ui()
+            except Exception:
+                pass
+
+    def retranslate_ui(self):
+        language_label = self._qt_alive("language_label")
+        if language_label is not None:
+            language_label.setText(self.tr_text("Language", "语言"))
+        session_summary = self._qt_alive("session_summary")
+        if session_summary is not None:
+            session_summary.setText(
+                self.tr_text("No robot loaded yet", "尚未加载机器人")
+                if not self.current_urdf_file else self.session_summary.text()
+            )
+        structure_group = self._qt_alive("structure_group")
+        if structure_group is not None:
+            structure_group.setTitle(self.tr_text("Model", "模型"))
+        chain_label = self._qt_alive("chain_label")
+        if chain_label is not None:
+            chain_label.setText(self.tr_text("Chain", "链"))
+        links_label = self._qt_alive("links_label")
+        if links_label is not None:
+            links_label.setText(self.tr_text("Links", "连杆"))
+        quick_group = self._qt_alive("quick_group")
+        if quick_group is not None:
+            quick_group.setTitle(self.tr_text("Quick Start", "快速开始"))
+        analysis_group = self._qt_alive("analysis_group")
+        if analysis_group is not None:
+            analysis_group.setTitle(self.tr_text("Analysis", "分析工具"))
+        advanced_group = self._qt_alive("advanced_group")
+        if advanced_group is not None:
+            advanced_group.setTitle(self.tr_text("Advanced", "高级功能"))
+        view_group = self._qt_alive("view_group")
+        if view_group is not None:
+            view_group.setTitle(self.tr_text("View", "视图"))
+        visibility_group = self._qt_alive("visibility_group")
+        if visibility_group is not None:
+            visibility_group.setTitle(self.tr_text("Overlays", "叠加显示"))
+        btn_open = self._qt_alive("btn_open")
+        if btn_open is not None:
+            btn_open.setText(self.tr_text("Load URDF", "加载 URDF"))
+        btn_edit = self._qt_alive("btn_edit")
+        if btn_edit is not None:
+            btn_edit.setText(self.tr_text("Edit Model", "编辑模型"))
+        btn_set_joints = self._qt_alive("btn_set_joints")
+        if btn_set_joints is not None:
+            btn_set_joints.setText(self.tr_text("Pose Input", "输入姿态"))
+        btn_mdh = self._qt_alive("btn_mdh")
+        if btn_mdh is not None:
+            btn_mdh.setText(self.tr_text("DH Tools", "DH 工具"))
+        btn_decomp = self._qt_alive("btn_decomp")
+        if btn_decomp is not None:
+            btn_decomp.setText(self.tr_text("Collision Approx", "碰撞近似"))
+        opacity_label = self._qt_alive("opacity_label")
+        if opacity_label is not None:
+            opacity_label.setText(self.tr_text("Robot Opacity", "机器人透明度"))
+        cb_link_frames = self._qt_alive("cb_link_frames")
+        if cb_link_frames is not None:
+            cb_link_frames.setText(self.tr_text("Link Frames", "连杆坐标系"))
+        cb_mdh_frames = self._qt_alive("cb_mdh_frames")
+        if cb_mdh_frames is not None:
+            cb_mdh_frames.setText(self.tr_text("DH Frames", "DH 坐标系"))
+        cb_xray_frames = self._qt_alive("cb_xray_frames")
+        if cb_xray_frames is not None:
+            cb_xray_frames.setText(self.tr_text("X-Ray With Frames", "显示坐标系时透视"))
+        cb_collision = self._qt_alive("cb_collision")
+        if cb_collision is not None:
+            cb_collision.setText(self.tr_text("Collision Meshes", "碰撞网格"))
+        viewport_title = self._qt_alive("viewport_title")
+        if viewport_title is not None:
+            viewport_title.setText(self.tr_text("Viewport", "视图窗口"))
+        viewport_subtitle = self._qt_alive("viewport_subtitle")
+        if viewport_subtitle is not None:
+            viewport_subtitle.setText(self.tr_text(
+                "Drag a `.urdf` file here or use Load URDF to open a robot",
+                "把 `.urdf` 文件拖到这里，或点击“加载 URDF”打开机器人",
+            ))
+        joint_label = self._qt_alive("joint_label")
+        if joint_label is not None:
+            joint_label.setText(self.tr_text("Adjust joint angles", "调整关节角"))
+        joint_group = self._qt_alive("joint_group")
+        if joint_group is not None:
+            joint_group.setTitle(self.tr_text("Pose", "姿态"))
+        joints_title = self._qt_alive("joints_title")
+        if joints_title is not None:
+            joints_title.setText(self.tr_text("Joint Pose", "关节姿态"))
+        joints_subtitle = self._qt_alive("joints_subtitle")
+        if joints_subtitle is not None:
+            joints_subtitle.setText(self.tr_text(
+                "Use sliders, units, and quick actions to pose the robot",
+                "使用滑条、单位和快捷操作来调整机器人姿态",
+            ))
+        btn_view_link_frames = self._qt_alive("btn_view_link_frames")
+        if btn_view_link_frames is not None:
+            btn_view_link_frames.setText(self.tr_text("Links", "连杆"))
+        btn_view_dh_frames = self._qt_alive("btn_view_dh_frames")
+        if btn_view_dh_frames is not None:
+            btn_view_dh_frames.setText("DH")
+        btn_view_collision = self._qt_alive("btn_view_collision")
+        if btn_view_collision is not None:
+            btn_view_collision.setText(self.tr_text("Collision", "碰撞"))
+        dh_frame_combo = self._qt_alive("dh_frame_combo")
+        if dh_frame_combo is not None:
+            dh_frame_combo.setItemText(0, self.tr_text("MDH Frames", "MDH 坐标系"))
+            dh_frame_combo.setItemText(1, self.tr_text("Standard DH Frames", "标准 DH 坐标系"))
+        self.update_current_file_label()
+
+    def apply_app_style(self):
+        """Apply a cleaner visual style to the main window."""
+        self.setStyleSheet(
+            """
+            QMainWindow, QWidget#CentralWidget {
+                background: #eef3f8;
+                color: #1f2a37;
+                font-size: 13px;
+            }
+            QWidget#SidePanel, QWidget#CenterPanel {
+                background: #f8fbff;
+                border: 1px solid #d9e3ef;
+                border-radius: 18px;
+            }
+            QScrollArea#SideScroll, QScrollArea#InnerSideScroll {
+                background: transparent;
+                border: none;
+            }
+            QScrollArea#SideScroll > QWidget > QWidget#SidePanel {
+                background: #f8fbff;
+            }
+            QFrame#ViewportHeader {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #ffffff, stop:1 #edf5ff);
+                border: 1px solid #d9e3ef;
+                border-radius: 14px;
+            }
+            QLabel#StatusCard {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #e8f3ff, stop:1 #f8fbff);
+                border: 1px solid #cadef4;
+                border-radius: 14px;
+                padding: 10px 12px;
+                color: #35516e;
+            }
+            QGroupBox {
+                font-weight: 700;
+                border: 1px solid #d9e3ef;
+                border-radius: 14px;
+                margin-top: 14px;
+                padding-top: 14px;
+                background: #ffffff;
+            }
+            QGroupBox::title {
+                subcontrol-origin: margin;
+                left: 14px;
+                padding: 0 6px 0 6px;
+                color: #24415f;
+            }
+            QLabel#AppTitle {
+                font-size: 22px;
+                font-weight: 700;
+                color: #16324f;
+            }
+            QLabel#AppSubtitle, QLabel#SectionSubtitle {
+                color: #60758d;
+            }
+            QLabel#FooterNote {
+                color: #60758d;
+                padding-top: 6px;
+            }
+            QLabel#SectionTitle {
+                font-size: 16px;
+                font-weight: 700;
+                color: #16324f;
+            }
+            QWidget#JointCard {
+                background: #ffffff;
+                border: 1px solid #d9e3ef;
+                border-radius: 12px;
+            }
+            QLabel#JointCardTitle {
+                font-weight: 700;
+                color: #24415f;
+                padding-bottom: 2px;
+            }
+            QPushButton {
+                background: #ffffff;
+                border: 1px solid #c6d5e5;
+                border-radius: 10px;
+                padding: 10px 14px;
+                font-weight: 600;
+                text-align: left;
+                min-height: 42px;
+            }
+            QPushButton:hover {
+                background: #f0f6ff;
+                border-color: #8eb6df;
+            }
+            QPushButton:pressed {
+                background: #dfeeff;
+            }
+            QPushButton#PrimaryButton {
+                background: #1d6fdc;
+                color: white;
+                border-color: #1d6fdc;
+            }
+            QPushButton#ViewportToggle {
+                min-height: 34px;
+                padding: 8px 12px;
+                border-radius: 9px;
+            }
+            QPushButton#ViewportToggle:checked {
+                background: #dcecff;
+                border-color: #8eb6df;
+                color: #16324f;
+            }
+            QPushButton#PrimaryButton:hover {
+                background: #145fbe;
+                border-color: #145fbe;
+            }
+            QComboBox, QLineEdit, QListWidget, QScrollArea, QTableWidget {
+                background: #ffffff;
+                border: 1px solid #cfdbe8;
+                border-radius: 10px;
+                padding: 6px 8px;
+                min-height: 28px;
+            }
+            QComboBox QAbstractItemView {
+                background: #ffffff;
+                color: #1f2a37;
+                border: 1px solid #cfdbe8;
+                selection-background-color: #dcecff;
+                selection-color: #16324f;
+                outline: 0;
+            }
+            QComboBox QAbstractItemView::item {
+                min-height: 28px;
+                padding: 4px 8px;
+                color: #1f2a37;
+            }
+            QComboBox QAbstractItemView::item:selected {
+                background: #dcecff;
+                color: #16324f;
+            }
+            QScrollBar:vertical {
+                background: #edf3fa;
+                width: 10px;
+                margin: 2px;
+                border-radius: 5px;
+            }
+            QScrollBar::handle:vertical {
+                background: #b7c9dd;
+                min-height: 28px;
+                border-radius: 5px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: #92afcc;
+            }
+            QScrollBar::add-line:vertical,
+            QScrollBar::sub-line:vertical,
+            QScrollBar::add-page:vertical,
+            QScrollBar::sub-page:vertical {
+                background: none;
+                height: 0px;
+            }
+            QListWidget {
+                padding: 8px;
+            }
+            QListWidget::item {
+                padding: 5px 6px;
+                border-radius: 6px;
+            }
+            QListWidget::item:selected {
+                background: #dcecff;
+                color: #16324f;
+            }
+            QSlider::groove:horizontal {
+                height: 6px;
+                background: #d7e2ef;
+                border-radius: 3px;
+            }
+            QSlider::handle:horizontal {
+                background: #1d6fdc;
+                border: 2px solid #ffffff;
+                width: 16px;
+                margin: -6px 0;
+                border-radius: 10px;
+            }
+            QCheckBox {
+                spacing: 8px;
+            }
+            QCheckBox::indicator {
+                width: 18px;
+                height: 18px;
+                border-radius: 5px;
+                border: 1px solid #9bb4cf;
+                background: #ffffff;
+            }
+            QCheckBox::indicator:checked {
+                background: #1d6fdc;
+                border-color: #1d6fdc;
+            }
+            """
+        )
+
+    def add_world_axes(self):
+        """Add world coordinate axes to the scene"""
+        axes = vtk.vtkAxesActor()
+        axes.SetTotalLength(0.1, 0.1, 0.1)  # Set the length of the axes
+        axes.SetShaftType(0)
+        axes.SetAxisLabels(0)  # Not Show labels
+        axes.SetCylinderRadius(0.02)
+
+        # Add the axes to the renderer
+        self.renderer.AddActor(axes)
+
+    def load_urdf_file(self, filename):
+        """Load a URDF file and visualize the robot"""
+        if filename and os.path.exists(filename):
+            # Clear previous models
+            self.clear_models()
+
+            # Parse the URDF file
+            try:
+                parser = URDFParser(filename)
+                
+                # Get robot info for visualization
+                (link_names,
+                link_mesh_files,
+                link_mesh_transformations,
+                link_frames,
+                link_colors,
+                joint_names,
+                joint_frames,
+                joint_types,
+                joint_axes,
+                joint_parent_links,
+                joint_child_links,
+                collision_mesh_files,
+                collision_mesh_transformations,
+                ) = parser.get_robot_info()
+                
+                # Store revolute joints for slider controls
+                self.revolute_joints = []
+                for i, joint_type in enumerate(joint_types):
+                    if joint_type == 'revolute':
+                        self.revolute_joints.append({
+                            'name': joint_names[i],
+                            'index': i,
+                            'parent': joint_parent_links[i],
+                            'child': joint_child_links[i],
+                            'axis': joint_axes[i]
+                        })
+                
+                # Create joint sliders
+                self.create_joint_sliders()
+                
+                # Get chain information
+                self.chains, trees = parser.get_chain_info()
+                
+                # Create models for each link
+                for i in range(len(link_names)):
+                    self.add_urdf_model(
+                        link_names[i],
+                        link_mesh_files[i],
+                        link_mesh_transformations[i],
+                        link_frames[i],
+                        link_colors[i],
+                    )
+                
+                # Create models for each collision link
+                for i in range(len(collision_mesh_files)):
+                    self.add_urdf_model(
+                        f"collision_{i}",
+                        collision_mesh_files[i],
+                        collision_mesh_transformations[i],
+                        None,
+                        None,
+                        model_type='collision'
+                    )
+                    
+                
+                # use link mesh files to be decomposed
+                self.collision_mesh_files = [f for f in collision_mesh_files if f is not None]
+
+                
+                # Populate the chain tree
+                self.populate_chain_tree()
+
+                # Reset camera to show all actors
+                self.renderer.ResetCamera()
+                self.vtk_widget.GetRenderWindow().Render()
+                
+                # Store the current URDF file path only after successful loading
+                self.current_urdf_file = filename
+                
+                # Update the current file label
+                self.update_current_file_label()
+
+            except Exception as e:
+                QMessageBox.critical(
+                    self, "Error", f"Failed to load URDF file: {str(e)}"
+                )
+    
+    def open_urdf_file(self):
+        """Open a URDF file dialog and load the selected file"""
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Open URDF File", "", "URDF Files (*.urdf)"
+        )
+        
+        if filename:
+            self.load_urdf_file(filename)
+
+    def add_urdf_model(self, name, mesh_file, mesh_transform, frame, color, model_type='visual'):
+
+        """Add a URDF model to the scene"""
+        try:
+            # Create a new URDF model with axis text (using link name as the text)
+            model = URDFModel(name, mesh_file, mesh_transform, frame, color, axis_text=name)
+
+             # Add the model to our list
+            if model_type == 'visual':
+                self.models.append(model)
+            elif model_type == 'collision':
+                self.models_collision.append(model)
+
+            # Add the actor to the renderer
+            self.renderer.AddActor(model.actor)
+
+            # Add the axes actor to the renderer
+            if model.axes_actor is not None:
+                self.renderer.AddActor(model.axes_actor)
+            
+            # Add the text actor to the renderer if it exists
+            if model.text_actor is not None:
+                self.renderer.AddActor(model.text_actor)
+            
+            # Set initial visibility based on checkbox
+            if hasattr(self, "cb_link_frames"):
+                if model.axes_actor is not None:
+                    model.axes_actor.SetVisibility(self.cb_link_frames.isChecked())
+                if model.text_actor is not None:
+                    model.text_actor.SetVisibility(self.cb_link_frames.isChecked())
+
+        except Exception as e:
+            QMessageBox.warning(
+                self, "Warning", f"Failed to load model {name}: {str(e)}"
+            )
+
+    def clear_models(self):
+        """Clear all models from the scene"""
+        # Remove all actors from the renderer
+        for model in self.models:
+            self.renderer.RemoveActor(model.actor)
+            self.renderer.RemoveActor(model.axes_actor)
+            if hasattr(model, 'text_actor') and model.text_actor is not None:
+                self.renderer.RemoveActor(model.text_actor)
+                
+        for model in self.models_collision:
+            self.renderer.RemoveActor(model.actor)
+            self.renderer.RemoveActor(model.axes_actor)
+            if hasattr(model, 'text_actor') and model.text_actor is not None:
+                self.renderer.RemoveActor(model.text_actor)
+
+        # Clear the models list
+        self.models = []
+        self.models_collision = []
+
+
+        # Clear the combo box and link list
+        self.chain_combo.clear()
+        self.link_list.clear()
+        
+        # Clear joint sliders
+        self.clear_joint_sliders()
+        
+        # Clear MDH frames
+        for actor in self.mdh_frames_actors:
+            self.renderer.RemoveActor(actor)
+        self.mdh_frames_actors = []
+        
+        # Clear MDH text actors
+        for text_actor in self.mdh_text_actors:
+            self.renderer.RemoveActor(text_actor)
+        self.mdh_text_actors = []
+        
+        # Reset selected chain and current URDF file
+        self.selected_chain = None
+        self.current_urdf_file = None
+        
+        # Update current file label
+        self.update_current_file_label()
+
+        # Update the rendering
+        self.vtk_widget.GetRenderWindow().Render()
+
+    def populate_chain_tree(self):
+        """Populate the chain combo box and link list"""
+        self.chain_combo.clear()
+        self.link_list.clear()
+        
+        # Add each chain to the combo box
+        for i, chain in enumerate(self.chains):
+            self.chain_combo.addItem(f"Chain {i+1}: {chain['name']}", i)
+        
+        # Select the first chain by default if available
+        if self.chains:
+            self.selected_chain_index = 0
+            self.selected_chain = self.chains[0]
+            self.chain_combo.setCurrentIndex(0)
+            self.update_link_list()
+
+    def on_chain_selected(self, index):
+        """Handle chain selection from combo box"""
+        if index >= 0 and index < len(self.chains):
+            # Unhighlight all models first
+            for model in self.models:
+                model.unhighlight()
+            
+            # Set the selected chain
+            self.selected_chain_index = index
+            self.selected_chain = self.chains[index]
+            
+            # Update the link list
+            self.update_link_list()
+            
+            # Update MDH frames if they are currently visible
+            if self.cb_mdh_frames.isChecked() and self.current_urdf_file:
+                self.create_mdh_frames(self.selected_chain)
+            
+            # Update the rendering
+            self.vtk_widget.GetRenderWindow().Render()
+    
+    def update_link_list(self):
+        """Update the link list based on the selected chain"""
+        self.link_list.clear()
+        
+        if self.selected_chain:
+            # Add links to the list
+            for link_name in self.selected_chain['link_names']:
+                item = QListWidgetItem(link_name)
+                item.setData(Qt.UserRole, link_name)
+                self.link_list.addItem(item)
+    
+    def on_link_selection_changed(self):
+        """Handle link selection from list"""
+        # Unhighlight all models first
+        for model in self.models:
+            model.unhighlight()
+        
+        # Get selected link
+        selected_items = self.link_list.selectedItems()
+        if selected_items:
+            link_name = selected_items[0].data(Qt.UserRole)
+            
+            # Highlight the selected link
+            for model in self.models:
+                if model.name == link_name:
+                    model.highlight()
+                    print(model.link_frame)
+        # Update the rendering
+        self.vtk_widget.GetRenderWindow().Render()
+        
+    def toggle_collision(self, state):
+        visible = state == Qt.Checked
+        if hasattr(self, "btn_view_collision"):
+            self.btn_view_collision.setChecked(visible)
+        
+        for model in self.models_collision:
+            model.actor.SetVisibility(visible)
+            if model.axes_actor is not None:
+                model.axes_actor.SetVisibility(visible)
+            if hasattr(model, 'text_actor') and model.text_actor is not None:
+                model.text_actor.SetVisibility(visible)
+        
+        # Update the rendering
+        self.vtk_widget.GetRenderWindow().Render()
+
+    def toggle_link_frames(self, state):
+        """Toggle visibility of link frames and their text labels"""
+        visible = state == Qt.Checked
+        if hasattr(self, "btn_view_link_frames"):
+            self.btn_view_link_frames.setChecked(visible)
+        
+        for model in self.models:
+            model.axes_actor.SetVisibility(visible)
+            if hasattr(model, 'text_actor') and model.text_actor is not None:
+                model.text_actor.SetVisibility(visible)
+        
+        # Update the rendering
+        self.vtk_widget.GetRenderWindow().Render()
+
+    def toggle_mdh_frames(self, state):
+        """Toggle visibility of DH/MDH frames"""
+        visible = state == Qt.Checked
+        if hasattr(self, "btn_view_dh_frames"):
+            self.btn_view_dh_frames.setChecked(visible)
+        self.dh_frame_combo.setEnabled(visible)
+        self.apply_transparency()
+        
+        # If we want to show MDH frames
+        if visible:
+            if not self.current_urdf_file:
+                QMessageBox.warning(
+                    self, "Warning", "Please load a URDF file first."
+                )
+                self.cb_mdh_frames.setChecked(False)
+                return
+            
+            if self.selected_chain:
+                self.create_mdh_frames(self.selected_chain)
+            else:
+                QMessageBox.warning(
+                    self, "Warning", "Please select a chain first."
+                )
+                self.cb_mdh_frames.setChecked(False)
+                return
+        else:
+            # Hide MDH frames and text
+            for actor in self.mdh_frames_actors:
+                actor.SetVisibility(False)
+            for text_actor in self.mdh_text_actors:
+                text_actor.SetVisibility(False)
+        
+        # Update the rendering
+        self.vtk_widget.GetRenderWindow().Render()
+
+    def on_dh_frame_convention_changed(self, *_args):
+        self.current_dh_frame_convention = self.dh_frame_combo.currentData()
+        if self.cb_mdh_frames.isChecked() and self.selected_chain and self.current_urdf_file:
+            self.create_mdh_frames(self.selected_chain)
+
+    def on_frame_visibility_options_changed(self, *_args):
+        self.apply_transparency()
+
+    def create_mdh_frames(self, chain):
+        """Create DH/MDH frame actors for the selected chain."""
+        for actor in self.mdh_frames_actors:
+            self.renderer.RemoveActor(actor)
+        self.mdh_frames_actors = []
+        
+        # Clear existing MDH text actors
+        for text_actor in self.mdh_text_actors:
+            self.renderer.RemoveActor(text_actor)
+        self.mdh_text_actors = []
+        
+        # Create a fresh parser instance to ensure we get the latest data
+        parser = URDFParser(self.current_urdf_file)
+        
+        # Get chain information to ensure we have the latest chain data
+        chains, _ = parser.get_chain_info()
+        
+        # Find the matching chain in the updated chains list
+        current_chain = None
+        for c in chains:
+            if c['name'] == chain['name']:
+                current_chain = c
+                break
+        
+        # If we couldn't find a matching chain, use the provided chain
+        if current_chain is None:
+            current_chain = chain
+
+        frame_transforms = parser.get_visual_dh_frame_transforms(
+            current_chain,
+            joint_values=self.joint_values,
+            convention=self.current_dh_frame_convention,
+        )
+        frame_prefix = "MDH" if self.current_dh_frame_convention == "mdh" else "DH"
+        text_color = (0, 0, 1) if self.current_dh_frame_convention == "mdh" else (0.1, 0.5, 0.1)
+
+        for i, frame in enumerate(frame_transforms):
+            axes = vtk.vtkAxesActor()
+            axes.SetTotalLength(0.08, 0.08, 0.08)
+            axes.SetShaftType(0)
+            axes.SetAxisLabels(0)
+            axes.SetCylinderRadius(0.025)
+            
+            # Create transform
+            vtk_transform = vtk.vtkTransform()
+            vtk_transform.SetMatrix(frame.flatten())
+            axes.SetUserTransform(vtk_transform)
+            
+            # Add to renderer
+            self.renderer.AddActor(axes)
+            self.mdh_frames_actors.append(axes)
+            
+            # Set initial visibility based on checkbox
+            axes.SetVisibility(self.cb_mdh_frames.isChecked())
+            
+            # Create text label for DH/MDH frame
+            text_actor = vtk.vtkCaptionActor2D()
+            text_actor.SetCaption(f"{frame_prefix}{i}")
+            text_actor.GetTextActor().SetTextScaleModeToNone()
+            text_actor.GetCaptionTextProperty().SetFontSize(16)
+            text_actor.GetCaptionTextProperty().SetColor(*text_color)
+            text_actor.GetCaptionTextProperty().SetBold(True)
+            text_actor.GetCaptionTextProperty().SetShadow(True)
+            
+            # Position the text at the end of the z-axis
+            z_endpoint = [0, 0, 0.08, 1]
+            transformed_point = vtk_transform.TransformPoint(z_endpoint[0], z_endpoint[1], z_endpoint[2])
+            text_actor.SetAttachmentPoint(transformed_point[0], transformed_point[1], transformed_point[2])
+            
+            # Configure the caption
+            text_actor.BorderOff()
+            text_actor.LeaderOff()
+            text_actor.ThreeDimensionalLeaderOff()
+            text_actor.SetPadding(2)
+            
+            # Add to renderer
+            self.renderer.AddActor(text_actor)
+            self.mdh_text_actors.append(text_actor)
+            
+            # Set initial visibility based on checkbox
+            text_actor.SetVisibility(self.cb_mdh_frames.isChecked())
+        
+        # Update the rendering
+        self.vtk_widget.GetRenderWindow().Render()
+
+    def show_mdh_parameters(self):
+        """Show MDH parameters in a dialog"""
+        if not self.selected_chain:
+            QMessageBox.warning(
+                self, "Warning", "Please select a chain first to view MDH parameters."
+            )
+            return
+        
+        if not self.current_urdf_file:
+            QMessageBox.warning(
+                self, "Warning", "Please load a URDF file first. [SHOW MDH]"
+            )
+            return
+        
+        # Create a fresh parser instance to ensure we get the latest MDH parameters
+        parser = URDFParser(self.current_urdf_file)
+        
+        # Get chain information to ensure we have the latest chain data
+        chains, _ = parser.get_chain_info()
+        
+        # Find the matching chain in the updated chains list
+        current_chain = None
+        for chain in chains:
+            if chain['name'] == self.selected_chain['name']:
+                current_chain = chain
+                break
+        
+        # If we couldn't find a matching chain, use the selected chain
+        if current_chain is None:
+            current_chain = self.selected_chain
+        
+        # Get DH parameters using the current chain
+        _, _, _, mdh_parameters = parser.get_mdh_parameters(current_chain)
+        standard_dh_parameters = parser.get_standard_dh_parameters(current_chain)
+        mdh_frames = parser.get_dh_frames(current_chain, convention="mdh")
+        standard_dh_frames = parser.get_dh_frames(current_chain, convention="standard")
+        mdh_calibration = parser.get_dh_calibration(current_chain, convention="mdh")
+        standard_dh_calibration = parser.get_dh_calibration(current_chain, convention="standard")
+        chain_joint_data = parser.get_chain_joint_data(current_chain)
+        
+        # Create and show the DH dialog
+        dialog = MDHDialog(
+            self,
+            current_chain['name'],
+            mdh_parameters=mdh_parameters,
+            standard_dh_parameters=standard_dh_parameters,
+            mdh_frames=mdh_frames,
+            standard_dh_frames=standard_dh_frames,
+            dh_calibrations={"mdh": mdh_calibration, "standard": standard_dh_calibration},
+            chain_joint_data=chain_joint_data,
+            language=self.current_language,
+        )
+        dialog.setModal(False)
+        dialog.setAttribute(Qt.WA_DeleteOnClose, True)
+        dialog.destroyed.connect(self.on_dh_tools_window_closed)
+
+        if self.dh_tools_window is not None:
+            try:
+                self.dh_tools_window.close()
+            except Exception:
+                pass
+
+        self.dh_tools_window = dialog
+        self.dh_tools_window.show()
+        self.dh_tools_window.raise_()
+        self.dh_tools_window.activateWindow()
+
+    def on_dh_tools_window_closed(self, *_args):
+        self.dh_tools_window = None
+
+    def open_set_joints_dialog(self):
+        """Open a dialog to input joint angles and apply them to the robot and sliders."""
+        if not self.revolute_joints:
+            QMessageBox.warning(self, "Warning", "No revolute joints available. Load a URDF first.")
+            return
+        
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Set Joints")
+        vbox = QVBoxLayout(dialog)
+        
+        vbox.addWidget(QLabel("Enter joint angles (comma or space separated):"))
+        angles_edit = QLineEdit()
+        # Pre-fill with current values in currently selected unit for convenience
+        try:
+            current_vals = []
+            for val in (self.joint_values if self.joint_values else [0.0] * len(self.revolute_joints)):
+                if self.display_in_degrees:
+                    current_vals.append(f"{val * 180.0 / math.pi:.2f}")
+                else:
+                    current_vals.append(f"{val:.2f}")
+            angles_edit.setText(", ".join(current_vals))
+        except Exception:
+            pass
+        vbox.addWidget(angles_edit)
+        
+        units_row = QHBoxLayout()
+        units_row.addWidget(QLabel("Units:"))
+        units_combo = QComboBox()
+        units_combo.addItems(["rad", "deg"])
+        units_combo.setCurrentText("deg" if self.display_in_degrees else "rad")
+        units_row.addWidget(units_combo)
+        units_row.addStretch(1)
+        vbox.addLayout(units_row)
+        
+        buttons_row = QHBoxLayout()
+        btn_apply = QPushButton("Apply")
+        btn_cancel = QPushButton("Cancel")
+        buttons_row.addStretch(1)
+        buttons_row.addWidget(btn_cancel)
+        buttons_row.addWidget(btn_apply)
+        vbox.addLayout(buttons_row)
+        
+        def parse_and_apply():
+            raw = angles_edit.text().strip()
+            if not raw:
+                QMessageBox.warning(dialog, "Warning", "Please input angles.")
+                return
+            # Support comma or whitespace separated values
+            tokens = raw.replace(",", " ").split()
+            try:
+                vals = [float(t) for t in tokens]
+            except ValueError:
+                QMessageBox.critical(dialog, "Error", "Invalid number in input list.")
+                return
+            n = len(self.revolute_joints)
+            if len(vals) != n:
+                QMessageBox.warning(dialog, "Warning", f"Expected {n} values, got {len(vals)}.")
+                return
+            # Convert to radians if needed
+            if units_combo.currentText() == "deg":
+                vals = [v * math.pi / 180.0 for v in vals]
+            
+            # Apply to internal values and sliders (clamped to slider range)
+            # Avoid excessive re-render by blocking signals and updating once
+            for i, rad in enumerate(vals):
+                self.joint_values[i] = rad
+                target = int(round(rad * 100.0))
+                slider = self.joint_sliders[i]
+                clamped = max(slider.minimum(), min(slider.maximum(), target))
+                was_blocked = slider.blockSignals(True)
+                slider.setValue(clamped)
+                slider.blockSignals(was_blocked)
+            
+            # Refresh labels and model once
+            self.update_all_joint_value_labels()
+            self.update_model_with_joint_angles()
+            dialog.accept()
+        
+        btn_apply.clicked.connect(parse_and_apply)
+        btn_cancel.clicked.connect(dialog.reject)
+        dialog.exec_()
+
+    def apply_transparency(self):
+        """Apply transparency to virtual loaded models"""
+        transparency = self.get_effective_visual_opacity()
+        for model in self.models:
+            model.set_transparency(transparency)
+        
+        # Update the rendering
+        self.vtk_widget.GetRenderWindow().Render()
+
+    def get_effective_visual_opacity(self):
+        """Combine manual transparency with x-ray mode when DH frames are visible."""
+        transparency = self.transparency_slider.value() / 100.0
+        xray_enabled = (
+            hasattr(self, "cb_mdh_frames")
+            and self.cb_mdh_frames.isChecked()
+            and hasattr(self, "cb_xray_frames")
+            and self.cb_xray_frames.isChecked()
+        )
+        if xray_enabled:
+            return min(transparency, 0.28)
+        return transparency
+
+    def create_joint_sliders(self):
+        """Create sliders for controlling joint angles"""
+        # Clear existing sliders
+        self.clear_joint_sliders()
+        
+        # Initialize joint values array with zeros
+        self.joint_values = [0.0] * len(self.revolute_joints)
+        self.joint_value_labels = []
+        
+        # Create a slider for each revolute joint
+        for i, joint in enumerate(self.revolute_joints):
+            # Create a compact card for this joint
+            joint_box = QWidget()
+            joint_box.setObjectName("JointCard")
+            joint_box_layout = QVBoxLayout(joint_box)
+            joint_box_layout.setContentsMargins(12, 10, 12, 10)
+            joint_box_layout.setSpacing(6)
+
+            joint_title = QLabel(joint['name'])
+            joint_title.setObjectName("JointCardTitle")
+            joint_box_layout.addWidget(joint_title)
+            
+            # Create a horizontal layout for slider and value label
+            slider_layout = QHBoxLayout()
+            slider_layout.setContentsMargins(0, 0, 0, 0)
+            slider_layout.setSpacing(8)
+            
+            # Create a slider
+            slider = QSlider(Qt.Horizontal)
+            slider.setMinimum(-314)  # -π in hundredths
+            slider.setMaximum(314)   # π in hundredths
+            slider.setValue(0)       # Default to 0
+            slider.setTickPosition(QSlider.NoTicks)
+            slider.setTickInterval(157)  # π/2 in hundredths
+            slider.setMaximumHeight(22)
+            
+            # Create a label to show the current value
+            value_label = QLabel(self.format_angle(0.0))
+            value_label.setMinimumWidth(58)
+            value_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)  # Right-align the text
+            
+            # Connect the slider to update function
+            slider.valueChanged.connect(lambda val, idx=i, label=value_label: self.update_joint_angle(val, idx, label))
+            
+            # Add slider and label to the horizontal layout
+            slider_layout.addWidget(slider, 1)  # Give slider a stretch factor of 1
+            slider_layout.addWidget(value_label)
+            
+            # Add the horizontal layout to the joint box
+            joint_box_layout.addLayout(slider_layout)
+            
+            # Add the joint box to the joint layout
+            self.joint_layout.addWidget(joint_box)
+            
+            # Store the slider for later access
+            self.joint_sliders.append(slider)
+            self.joint_value_labels.append(value_label)
+    
+    def clear_joint_sliders(self):
+        """Clear all joint sliders"""
+        # Clear the joint values
+        self.joint_values = []
+        
+        # Clear the sliders list
+        self.joint_sliders = []
+        self.joint_value_labels = []
+        
+        # Remove all widgets from the joint layout
+        if hasattr(self, 'joint_layout'):
+            while self.joint_layout.count():
+                item = self.joint_layout.takeAt(0)
+                widget = item.widget()
+                if widget:
+                    widget.deleteLater()
+    
+    def update_joint_angle(self, value, index, label):
+        """Update joint angle when slider is moved"""
+        # Convert slider value to radians (from hundredths)
+        angle = value / 100.0
+        
+        # Update the label
+        label.setText(self.format_angle(angle))
+        
+        # Store the value
+        self.joint_values[index] = angle
+        
+        # Update the model
+        self.update_model_with_joint_angles()
+
+    def on_units_changed(self, text):
+        """Handle units toggle between radians and degrees for display."""
+        self.display_in_degrees = (text == "deg")
+        self.update_all_joint_value_labels()
+
+    def format_angle(self, angle_radians):
+        """Format angle for display according to current unit setting."""
+        if self.display_in_degrees:
+            return f"{angle_radians * 180.0 / math.pi:.2f}°"
+        return f"{angle_radians:.2f} rad"
+
+    def update_all_joint_value_labels(self):
+        """Refresh all joint labels to current unit."""
+        for i, label in enumerate(self.joint_value_labels):
+            if i < len(self.joint_values):
+                label.setText(self.format_angle(self.joint_values[i]))
+    
+    def reset_joints(self):
+        """Reset all joints to zero position"""
+        if not self.joint_sliders or not self.joint_values:
+            return
+            
+        # Set all sliders to zero
+        for i, slider in enumerate(self.joint_sliders):
+            slider.setValue(0)
+        
+        # Update the model
+        self.update_model_with_joint_angles()
+    
+    def randomize_joints(self):
+        """Set all joints to random values"""
+        if not self.joint_sliders or not self.joint_values:
+            return
+            
+        # Set all sliders to random values between min and max
+        for i, slider in enumerate(self.joint_sliders):
+            random_value = np.random.randint(slider.minimum(), slider.maximum())
+            slider.setValue(random_value)
+        
+        # Update the model
+        self.update_model_with_joint_angles()
+    
+    def update_model_with_joint_angles(self):
+        """Update the model visualization with current joint angles"""
+        if not self.current_urdf_file:
+            return
+        
+        # Create a fresh parser instance
+        parser = URDFParser(self.current_urdf_file)
+        
+        # Get updated robot info with joint angles
+        (link_names,
+        link_mesh_files,
+        link_mesh_transformations,
+        link_frames,
+        link_colors,
+        joint_names,
+        joint_frames,
+        joint_types,
+        joint_axes,
+        joint_parent_links,
+        joint_child_links,
+        collision_mesh_files,
+        collision_mesh_transformations,
+        ) = parser.get_robot_info(qs=self.joint_values)
+        
+        # Update existing models with new transformations
+        for i, model in enumerate(self.models):
+            if i < len(link_names) and model.name == link_names[i]:
+                # Update mesh transformation
+                model.apply_transform(link_mesh_transformations[i])
+                
+                # Update axes and text actors
+                if model.axes_actor:
+                    vtk_transform = vtk.vtkTransform()
+                    vtk_transform.SetMatrix(link_frames[i].flatten())
+                    model.axes_actor.SetUserTransform(vtk_transform)
+                
+                if model.text_actor:
+                    # Update text position based on new frame
+                    z_endpoint = [0, 0, 0.05, 1]  # Same axis_length as in create_axes_actor
+                    vtk_transform = vtk.vtkTransform()
+                    vtk_transform.SetMatrix(link_frames[i].flatten())
+                    transformed_point = vtk_transform.TransformPoint(z_endpoint[0], z_endpoint[1], z_endpoint[2])
+                    model.text_actor.SetAttachmentPoint(transformed_point[0], transformed_point[1], transformed_point[2])
+                    
+        # Update existing models with new transformations
+        for i, model in enumerate(self.models_collision):
+            # Update mesh transformation
+            model.apply_transform(collision_mesh_transformations[i])
+            
+            # Update axes and text actors
+            if model.axes_actor:
+                vtk_transform = vtk.vtkTransform()
+                vtk_transform.SetMatrix(collision_mesh_transformations[i].flatten())
+                model.axes_actor.SetUserTransform(vtk_transform)
+            
+            if model.text_actor:
+                # Update text position based on new frame
+                z_endpoint = [0, 0, 0.05, 1]  # Same axis_length as in create_axes_actor
+                vtk_transform = vtk.vtkTransform()
+                vtk_transform.SetMatrix(collision_mesh_transformations[i].flatten())
+                transformed_point = vtk_transform.TransformPoint(z_endpoint[0], z_endpoint[1], z_endpoint[2])
+                model.text_actor.SetAttachmentPoint(transformed_point[0], transformed_point[1], transformed_point[2])
+        
+        # Update DH/MDH frames if they are visible
+        if hasattr(self, 'cb_mdh_frames') and self.cb_mdh_frames.isChecked() and self.selected_chain:
+            self.create_mdh_frames(self.selected_chain)
+        
+        # Update the rendering
+        self.vtk_widget.GetRenderWindow().Render()
+    
+    def edit_urdf_file(self, replace_collision=False):
+        """Open the current URDF file in the XML editor"""
+        if not self.current_urdf_file:
+            QMessageBox.warning(
+                self, "Warning", "Please load a URDF file first. [Edit]"
+            )
+            return
+        
+        # Create and show the XML editor window with update callback
+        self.editor = XMLEditor(self.current_urdf_file, self.update_model_from_xml)
+        if replace_collision:
+            self.editor.replace_collision()
+        self.editor.show()
+    
+    def update_model_from_xml(self, xml_content):
+        """Update the model using XML content from the editor"""
+        try:
+            # Create a temporary file to store the XML content
+            
+            if '_temp.urdf' not in self.current_urdf_file:
+                temp_path = self.current_urdf_file.lower().replace('.urdf', '_temp.urdf')
+            else:
+                temp_path = self.current_urdf_file.lower()
+            
+            with open(temp_path, 'w', encoding='utf-8')as temp_file:
+                temp_file.write(xml_content)
+            
+            # Clear previous models
+            self.clear_models()
+            
+            # Parse the URDF from the temporary file
+            parser = URDFParser(temp_path)
+            
+            # Get robot info for visualization
+            (link_names,
+            link_mesh_files,
+            link_mesh_transformations,
+            link_frames,
+            link_colors,
+            joint_names,
+            joint_frames,
+            joint_types,
+            joint_axes,
+            joint_parent_links,
+            joint_child_links,
+            collision_mesh_files,
+            collision_mesh_transformations,) = parser.get_robot_info()
+            
+            # Store revolute joints for slider controls
+            self.revolute_joints = []
+            for i, joint_type in enumerate(joint_types):
+                if joint_type == 'revolute':
+                    self.revolute_joints.append({
+                        'name': joint_names[i],
+                        'index': i,
+                        'parent': joint_parent_links[i],
+                        'child': joint_child_links[i],
+                        'axis': joint_axes[i]
+                    })
+            
+            # Create joint sliders
+            self.create_joint_sliders()
+            
+            # Get chain information
+            self.chains, trees = parser.get_chain_info()
+            
+            # Create models for each link
+            for i in range(len(link_names)):
+                self.add_urdf_model(
+                    link_names[i],
+                    link_mesh_files[i],
+                    link_mesh_transformations[i],
+                    link_frames[i],
+                    link_colors[i],
+                )
+                
+            # Create models for each collision link
+            for i in range(len(collision_mesh_files)):
+                self.add_urdf_model(
+                    f"",
+                    collision_mesh_files[i],
+                    collision_mesh_transformations[i],
+                    None,
+                    None,
+                    model_type='collision'
+                )
+                
+            self.cb_collision.setChecked(True)
+            self.transparency_slider.setValue(100)
+            
+            # Populate the chain tree
+            self.populate_chain_tree()
+
+            # Reset camera to show all actors
+            # self.renderer.ResetCamera()
+            self.vtk_widget.GetRenderWindow().Render()
+            
+            # Store the temporary file path as the current URDF file
+            # This allows further editing and updates
+            self.current_urdf_file = temp_path
+            
+            # Update current file label
+            self.update_current_file_label()
+            
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Error", f"Failed to update model from XML: {str(e)}"
+            )
+    
+    def update_current_file_label(self):
+        """Update the current file label with the current URDF file path"""
+        if self.current_urdf_file:
+            # Extract just the filename from the path for cleaner display
+            filename = os.path.basename(self.current_urdf_file)
+            self.current_file_label.setText(
+                self.tr_text(f"Current File: {filename}", f"当前文件：{filename}")
+            )
+            chain_count = len(self.chains) if self.chains else 0
+            joint_count = len(self.revolute_joints) if self.revolute_joints else 0
+            self.session_summary.setText(
+                self.tr_text(
+                    f"Loaded: {filename}\nChains: {chain_count}   Revolute joints: {joint_count}",
+                    f"已加载：{filename}\n链数量：{chain_count}   转动关节数：{joint_count}",
+                )
+            )
+        else:
+            self.current_file_label.setText(
+                self.tr_text("Current File: None", "当前文件：无")
+            )
+            self.session_summary.setText(
+                self.tr_text("No robot loaded yet", "尚未加载机器人")
+            )
+            
+    def decompose_collision_meshes(self):
+        """Handle decomposition of collision meshes"""
+        if not self.collision_mesh_files:
+            QMessageBox.warning(
+                self, "Warning", "No collision meshes available. Please load a URDF file first."
+            )
+            return
+        
+        # Create and show the decomposition dialog
+        dialog = DecompDialog(self, self.collision_mesh_files)
+        
+        decomposed_mesh_files = dialog.exec_()
+
+        if decomposed_mesh_files is not None:
+            self.edit_urdf_file(replace_collision=True)
+
+    
+    def closeEvent(self, event):
+        """Handle window close event"""
+        # Close any open XML editor windows
+        if hasattr(self, 'editor') and self.editor is not None:
+            self.editor.close()
+        
+        # Properly clean up the VTK widget
+        self.vtk_widget.GetRenderWindow().Finalize()
+        self.vtk_widget.close()
+        
+        # Exit the application
+        QApplication.quit()
+        
+        event.accept()
+
+
+def main():
+    """Main function to run the application"""
+    app = QApplication(sys.argv)
+    viewer = URDFViewer()
+    viewer.show()
+    sys.exit(app.exec_())
+
+
+if __name__ == "__main__":
+    main()

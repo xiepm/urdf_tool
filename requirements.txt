@@ -1,0 +1,7 @@
+numpy
+sympy
+PyQt5
+vtk
+anytree
+trimesh
+transformations
