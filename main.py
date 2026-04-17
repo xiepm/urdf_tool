@@ -5,6 +5,7 @@ import sys
 import copy
 import os
 import math
+import csv
 import numpy as np
 import tempfile
 from math import pi
@@ -39,7 +40,7 @@ from PyQt5.QtWidgets import (
 from xml_editor import XMLEditor
 from mdh_dialog import MDHDialog
 from decomp_dialog import DecompDialog
-from PyQt5.QtCore import Qt, QUrl
+from PyQt5.QtCore import Qt, QUrl, QTimer
 from PyQt5.QtGui import QDragEnterEvent, QDropEvent
 from PyQt5 import sip
 from vtk.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
@@ -108,6 +109,14 @@ class URDFViewer(QMainWindow):
         self.joint_value_labels = []  # List to store joint value labels
         self.display_in_degrees = False  # False: rad, True: deg
         self.dh_tools_window = None
+        self.trajectory_timer = QTimer(self)
+        self.trajectory_timer.setSingleShot(True)
+        self.trajectory_timer.timeout.connect(self.advance_trajectory_frame)
+        self.trajectory_frames = []
+        self.trajectory_times = None
+        self.trajectory_index = 0
+        self.trajectory_mode = None
+        self.trajectory_playing = False
         self.init_ui()
         
 
@@ -259,12 +268,15 @@ class URDFViewer(QMainWindow):
 
         self.btn_set_joints = QPushButton("Pose Input")
         self.btn_set_joints.clicked.connect(self.open_set_joints_dialog)
+        self.btn_load_trajectory = QPushButton("Load Trajectory")
+        self.btn_load_trajectory.clicked.connect(self.load_trajectory_file)
 
         self.quick_group = QGroupBox("Quick Start")
         quick_layout = QVBoxLayout()
         quick_layout.setSpacing(10)
         quick_layout.addWidget(self.btn_open)
         quick_layout.addWidget(self.btn_set_joints)
+        quick_layout.addWidget(self.btn_load_trajectory)
         self.quick_group.setLayout(quick_layout)
 
         self.analysis_group = QGroupBox("Analysis")
@@ -455,6 +467,32 @@ class URDFViewer(QMainWindow):
         self.joints_subtitle.setWordWrap(True)
         right_layout.addWidget(self.joints_title)
         right_layout.addWidget(self.joints_subtitle)
+
+        self.trajectory_group = QGroupBox("Trajectory")
+        trajectory_group_layout = QVBoxLayout(self.trajectory_group)
+        trajectory_group_layout.setSpacing(10)
+        self.trajectory_status = QLabel("No trajectory loaded")
+        self.trajectory_status.setWordWrap(True)
+        trajectory_group_layout.addWidget(self.trajectory_status)
+        trajectory_buttons_layout = QHBoxLayout()
+        self.btn_play_trajectory = QPushButton("Play")
+        self.btn_play_trajectory.clicked.connect(self.toggle_trajectory_playback)
+        self.btn_stop_trajectory = QPushButton("Stop")
+        self.btn_stop_trajectory.clicked.connect(self.stop_trajectory_playback)
+        trajectory_buttons_layout.addWidget(self.btn_play_trajectory)
+        trajectory_buttons_layout.addWidget(self.btn_stop_trajectory)
+        trajectory_group_layout.addLayout(trajectory_buttons_layout)
+        self.trajectory_slider = QSlider(Qt.Horizontal)
+        self.trajectory_slider.setMinimum(0)
+        self.trajectory_slider.setMaximum(0)
+        self.trajectory_slider.setValue(0)
+        self.trajectory_slider.setEnabled(False)
+        self.trajectory_slider.valueChanged.connect(self.on_trajectory_slider_changed)
+        trajectory_group_layout.addWidget(self.trajectory_slider)
+        self.trajectory_frame_label = QLabel("Frame: 0 / 0")
+        trajectory_group_layout.addWidget(self.trajectory_frame_label)
+
+        right_scroll_layout.addWidget(self.trajectory_group)
         right_scroll_layout.addWidget(self.joint_group)
         right_scroll_layout.addStretch()
         right_layout.addWidget(right_scroll_area, 1)
@@ -570,6 +608,9 @@ class URDFViewer(QMainWindow):
         btn_set_joints = self._qt_alive("btn_set_joints")
         if btn_set_joints is not None:
             btn_set_joints.setText(self.tr_text("Pose Input", "输入姿态"))
+        btn_load_trajectory = self._qt_alive("btn_load_trajectory")
+        if btn_load_trajectory is not None:
+            btn_load_trajectory.setText(self.tr_text("Load Trajectory", "加载轨迹"))
         btn_mdh = self._qt_alive("btn_mdh")
         if btn_mdh is not None:
             btn_mdh.setText(self.tr_text("DH Tools", "DH 工具"))
@@ -615,6 +656,23 @@ class URDFViewer(QMainWindow):
                 "Use sliders, units, and quick actions to pose the robot",
                 "使用滑条、单位和快捷操作来调整机器人姿态",
             ))
+        trajectory_group = self._qt_alive("trajectory_group")
+        if trajectory_group is not None:
+            trajectory_group.setTitle(self.tr_text("Trajectory", "轨迹播放"))
+        trajectory_status = self._qt_alive("trajectory_status")
+        if trajectory_status is not None and not self.trajectory_frames:
+            trajectory_status.setText(self.tr_text("No trajectory loaded", "尚未加载轨迹"))
+        btn_play_trajectory = self._qt_alive("btn_play_trajectory")
+        if btn_play_trajectory is not None:
+            btn_play_trajectory.setText(
+                self.tr_text("Pause", "暂停") if self.trajectory_playing else self.tr_text("Play", "播放")
+            )
+        btn_stop_trajectory = self._qt_alive("btn_stop_trajectory")
+        if btn_stop_trajectory is not None:
+            btn_stop_trajectory.setText(self.tr_text("Stop", "停止"))
+        trajectory_frame_label = self._qt_alive("trajectory_frame_label")
+        if trajectory_frame_label is not None and not self.trajectory_frames:
+            trajectory_frame_label.setText(self.tr_text("Frame: 0 / 0", "帧：0 / 0"))
         btn_view_link_frames = self._qt_alive("btn_view_link_frames")
         if btn_view_link_frames is not None:
             btn_view_link_frames.setText(self.tr_text("Links", "连杆"))
@@ -972,6 +1030,8 @@ class URDFViewer(QMainWindow):
 
     def clear_models(self):
         """Clear all models from the scene"""
+        self.stop_trajectory_playback(reset_to_first=False)
+        self.clear_trajectory_data()
         # Remove all actors from the renderer
         for model in self.models:
             self.renderer.RemoveActor(model.actor)
@@ -1036,6 +1096,8 @@ class URDFViewer(QMainWindow):
     def on_chain_selected(self, index):
         """Handle chain selection from combo box"""
         if index >= 0 and index < len(self.chains):
+            self.stop_trajectory_playback(reset_to_first=False)
+            self.clear_trajectory_data()
             # Unhighlight all models first
             for model in self.models:
                 model.unhighlight()
@@ -1392,6 +1454,358 @@ class URDFViewer(QMainWindow):
         btn_apply.clicked.connect(parse_and_apply)
         btn_cancel.clicked.connect(dialog.reject)
         dialog.exec_()
+
+    def load_trajectory_file(self):
+        """Load a joint-space or TCP-space trajectory from CSV."""
+        if not self.current_urdf_file or not self.selected_chain or not self.revolute_joints:
+            QMessageBox.warning(
+                self,
+                self.tr_text("Warning", "警告"),
+                self.tr_text("Please load a URDF and select a valid chain first.", "请先加载 URDF 并选择有效链。"),
+            )
+            return
+
+        filename, _ = QFileDialog.getOpenFileName(
+            self,
+            self.tr_text("Open Trajectory File", "打开轨迹文件"),
+            "",
+            "CSV Files (*.csv)",
+        )
+        if not filename:
+            return
+
+        try:
+            parser = URDFParser(self.current_urdf_file)
+            chain_joint_data = parser.get_chain_joint_data(self.selected_chain)
+            rows, headers = self._read_csv_rows(filename)
+            if not rows:
+                raise ValueError(self.tr_text("Trajectory file is empty.", "轨迹文件为空。"))
+
+            joint_names = [joint["name"] for joint in self.revolute_joints]
+            joint_count = len(joint_names)
+            mode, frames, times = self._parse_trajectory_rows(rows, headers, joint_names, chain_joint_data)
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                self.tr_text("Trajectory Error", "轨迹错误"),
+                self.tr_text(f"Failed to load trajectory:\n{exc}", f"加载轨迹失败：\n{exc}"),
+            )
+            return
+
+        self.trajectory_frames = frames
+        self.trajectory_times = times
+        self.trajectory_index = 0
+        self.trajectory_mode = mode
+        self.trajectory_playing = False
+        self.trajectory_slider.setEnabled(True)
+        self.trajectory_slider.setMaximum(max(0, len(frames) - 1))
+        self.trajectory_slider.setValue(0)
+        self.btn_play_trajectory.setText(self.tr_text("Play", "播放"))
+        mode_label = self.tr_text("joint", "关节") if mode == "joint" else self.tr_text("tcp", "末端")
+        status = self.tr_text(
+            f"Loaded {mode_label} trajectory with {len(frames)} frames.",
+            f"已加载{mode_label}轨迹，共 {len(frames)} 帧。",
+        )
+        self.trajectory_status.setText(status)
+        self.apply_trajectory_frame(0)
+
+    def _read_csv_rows(self, filename):
+        with open(filename, "r", encoding="utf-8-sig", newline="") as f:
+            sample = f.read(2048)
+            f.seek(0)
+            try:
+                has_header = csv.Sniffer().has_header(sample)
+            except csv.Error:
+                has_header = False
+            if has_header:
+                reader = csv.DictReader(f)
+                headers = reader.fieldnames or []
+                rows = [row for row in reader if any((value or "").strip() for value in row.values())]
+                return rows, headers
+
+            reader = csv.reader(f)
+            rows = [row for row in reader if any(cell.strip() for cell in row)]
+            return rows, None
+
+    def _parse_trajectory_rows(self, rows, headers, joint_names, chain_joint_data):
+        if headers:
+            lower_headers = [h.strip().lower() for h in headers]
+            header_map = {h.strip().lower(): h for h in headers}
+            if {"x", "y", "z"}.issubset(lower_headers):
+                return self._parse_tcp_trajectory_dict(rows, header_map, chain_joint_data)
+            if any(name.lower() in lower_headers for name in joint_names) or any(h.startswith("q") for h in lower_headers):
+                return self._parse_joint_trajectory_dict(rows, header_map, joint_names)
+            raise ValueError(self.tr_text("Unsupported CSV header format.", "不支持的 CSV 表头格式。"))
+
+        col_count = len(rows[0])
+        if col_count in (len(joint_names), len(joint_names) + 1):
+            return self._parse_joint_trajectory_list(rows, len(joint_names))
+        if col_count in (3, 6, 4, 7):
+            return self._parse_tcp_trajectory_list(rows, chain_joint_data)
+        raise ValueError(self.tr_text("Unable to infer trajectory type from CSV.", "无法从 CSV 自动判断轨迹类型。"))
+
+    def _parse_joint_trajectory_dict(self, rows, header_map, joint_names):
+        time_key = next((header_map[k] for k in ("t", "time", "timestamp") if k in header_map), None)
+        frames = []
+        times = [] if time_key else None
+        resolved_keys = []
+        for i, joint_name in enumerate(joint_names):
+            key = None
+            if joint_name.lower() in header_map:
+                key = header_map[joint_name.lower()]
+            elif f"q{i+1}" in header_map:
+                key = header_map[f"q{i+1}"]
+            else:
+                raise ValueError(
+                    self.tr_text(
+                        f"Missing joint column for {joint_name}.",
+                        f"缺少关节列：{joint_name}",
+                    )
+                )
+            resolved_keys.append(key)
+        for row in rows:
+            frames.append(np.array([float(row[key]) for key in resolved_keys], dtype=float))
+            if time_key:
+                times.append(float(row[time_key]))
+        return "joint", frames, times
+
+    def _parse_joint_trajectory_list(self, rows, joint_count):
+        frames = []
+        times = [] if len(rows[0]) == joint_count + 1 else None
+        for row in rows:
+            values = [float(cell) for cell in row]
+            if times is not None:
+                times.append(values[0])
+                values = values[1:]
+            frames.append(np.array(values[:joint_count], dtype=float))
+        return "joint", frames, times
+
+    def _parse_tcp_trajectory_dict(self, rows, header_map, chain_joint_data):
+        time_key = next((header_map[k] for k in ("t", "time", "timestamp") if k in header_map), None)
+        roll_key = header_map.get("roll")
+        pitch_key = header_map.get("pitch")
+        yaw_key = header_map.get("yaw")
+        frames = []
+        times = [] if time_key else None
+        q_guess = np.array(self.joint_values if self.joint_values else [0.0] * len(self.revolute_joints), dtype=float)
+        for row in rows:
+            xyz = [float(row[header_map[axis]]) for axis in ("x", "y", "z")]
+            rpy = [
+                float(row[roll_key]) if roll_key else 0.0,
+                float(row[pitch_key]) if pitch_key else 0.0,
+                float(row[yaw_key]) if yaw_key else 0.0,
+            ]
+            target_T = self._target_transform(xyz, rpy)
+            q_guess = self.inverse_kinematics_chain(target_T, chain_joint_data, q0=q_guess)
+            frames.append(q_guess.copy())
+            if time_key:
+                times.append(float(row[time_key]))
+        return "tcp", frames, times
+
+    def _parse_tcp_trajectory_list(self, rows, chain_joint_data):
+        frames = []
+        q_guess = np.array(self.joint_values if self.joint_values else [0.0] * len(self.revolute_joints), dtype=float)
+        time_mode = len(rows[0]) in (4, 7)
+        times = [] if time_mode else None
+        for row in rows:
+            values = [float(cell) for cell in row]
+            if time_mode:
+                times.append(values[0])
+                values = values[1:]
+            xyz = values[:3]
+            rpy = values[3:6] if len(values) >= 6 else [0.0, 0.0, 0.0]
+            target_T = self._target_transform(xyz, rpy)
+            q_guess = self.inverse_kinematics_chain(target_T, chain_joint_data, q0=q_guess)
+            frames.append(q_guess.copy())
+        return "tcp", frames, times
+
+    def _target_transform(self, xyz, rpy):
+        T = np.eye(4, dtype=float)
+        T[:3, :3] = self.rotation_from_rpy(rpy)
+        T[:3, 3] = np.asarray(xyz, dtype=float)
+        return T
+
+    def toggle_trajectory_playback(self):
+        if not self.trajectory_frames:
+            QMessageBox.information(
+                self,
+                self.tr_text("No Trajectory", "没有轨迹"),
+                self.tr_text("Please load a trajectory first.", "请先加载轨迹。"),
+            )
+            return
+        if not self.trajectory_playing and self.trajectory_index >= len(self.trajectory_frames) - 1:
+            self.apply_trajectory_frame(0)
+        self.trajectory_playing = not self.trajectory_playing
+        self.btn_play_trajectory.setText(self.tr_text("Pause", "暂停") if self.trajectory_playing else self.tr_text("Play", "播放"))
+        if self.trajectory_playing:
+            self.schedule_next_trajectory_step(0)
+        else:
+            self.trajectory_timer.stop()
+
+    def stop_trajectory_playback(self, reset_to_first=True):
+        self.trajectory_timer.stop()
+        self.trajectory_playing = False
+        self.btn_play_trajectory.setText(self.tr_text("Play", "播放"))
+        if reset_to_first and self.trajectory_frames:
+            self.trajectory_index = 0
+            self.apply_trajectory_frame(0)
+
+    def schedule_next_trajectory_step(self, fallback_ms=50):
+        if not self.trajectory_playing:
+            return
+        delay_ms = fallback_ms
+        if self.trajectory_times and self.trajectory_index < len(self.trajectory_times) - 1:
+            dt = max(0.0, self.trajectory_times[self.trajectory_index + 1] - self.trajectory_times[self.trajectory_index])
+            delay_ms = max(1, int(round(dt * 1000.0)))
+        self.trajectory_timer.start(delay_ms)
+
+    def advance_trajectory_frame(self):
+        if not self.trajectory_playing or not self.trajectory_frames:
+            return
+        next_index = self.trajectory_index + 1
+        if next_index >= len(self.trajectory_frames):
+            self.trajectory_playing = False
+            self.btn_play_trajectory.setText(self.tr_text("Play", "播放"))
+            return
+        self.apply_trajectory_frame(next_index)
+        self.schedule_next_trajectory_step()
+
+    def apply_trajectory_frame(self, index):
+        if not self.trajectory_frames:
+            return
+        index = max(0, min(index, len(self.trajectory_frames) - 1))
+        self.trajectory_index = index
+        self.apply_joint_values(self.trajectory_frames[index])
+        blocked = self.trajectory_slider.blockSignals(True)
+        self.trajectory_slider.setValue(index)
+        self.trajectory_slider.blockSignals(blocked)
+        self.trajectory_frame_label.setText(
+            self.tr_text(f"Frame: {index + 1} / {len(self.trajectory_frames)}", f"帧：{index + 1} / {len(self.trajectory_frames)}")
+        )
+
+    def on_trajectory_slider_changed(self, value):
+        if not self.trajectory_frames:
+            return
+        self.apply_trajectory_frame(value)
+
+    def clear_trajectory_data(self):
+        self.trajectory_frames = []
+        self.trajectory_times = None
+        self.trajectory_index = 0
+        self.trajectory_mode = None
+        self.trajectory_playing = False
+        if hasattr(self, "trajectory_slider"):
+            blocked = self.trajectory_slider.blockSignals(True)
+            self.trajectory_slider.setEnabled(False)
+            self.trajectory_slider.setMaximum(0)
+            self.trajectory_slider.setValue(0)
+            self.trajectory_slider.blockSignals(blocked)
+        if hasattr(self, "trajectory_status"):
+            self.trajectory_status.setText(self.tr_text("No trajectory loaded", "尚未加载轨迹"))
+        if hasattr(self, "trajectory_frame_label"):
+            self.trajectory_frame_label.setText(self.tr_text("Frame: 0 / 0", "帧：0 / 0"))
+
+    def apply_joint_values(self, values):
+        values = np.asarray(values, dtype=float)
+        if len(values) != len(self.revolute_joints):
+            raise ValueError(
+                self.tr_text(
+                    f"Expected {len(self.revolute_joints)} joint values, got {len(values)}.",
+                    f"期望 {len(self.revolute_joints)} 个关节值，实际得到 {len(values)} 个。",
+                )
+            )
+        for i, rad in enumerate(values):
+            self.joint_values[i] = float(rad)
+            target = int(round(float(rad) * 100.0))
+            slider = self.joint_sliders[i]
+            clamped = max(slider.minimum(), min(slider.maximum(), target))
+            was_blocked = slider.blockSignals(True)
+            slider.setValue(clamped)
+            slider.blockSignals(was_blocked)
+        self.update_all_joint_value_labels()
+        self.update_model_with_joint_angles()
+
+    def rotation_from_rpy(self, rpy):
+        roll, pitch, yaw = rpy
+        cr, sr = np.cos(roll), np.sin(roll)
+        cp, sp = np.cos(pitch), np.sin(pitch)
+        cy, sy = np.cos(yaw), np.sin(yaw)
+        rx = np.array([[1, 0, 0], [0, cr, -sr], [0, sr, cr]], dtype=float)
+        ry = np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]], dtype=float)
+        rz = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]], dtype=float)
+        return rz @ ry @ rx
+
+    def origin_transform(self, xyz, rpy):
+        T = np.eye(4, dtype=float)
+        T[:3, :3] = self.rotation_from_rpy(rpy)
+        T[:3, 3] = np.array(xyz, dtype=float)
+        return T
+
+    def axis_rotation(self, axis, theta):
+        axis = np.array(axis, dtype=float)
+        norm = np.linalg.norm(axis)
+        if norm == 0:
+            return np.eye(4, dtype=float)
+        axis = axis / norm
+        x, y, z = axis
+        c, s = np.cos(theta), np.sin(theta)
+        C = 1.0 - c
+        R = np.array([
+            [x * x * C + c, x * y * C - z * s, x * z * C + y * s],
+            [y * x * C + z * s, y * y * C + c, y * z * C - x * s],
+            [z * x * C - y * s, z * y * C + x * s, z * z * C + c],
+        ], dtype=float)
+        T = np.eye(4, dtype=float)
+        T[:3, :3] = R
+        return T
+
+    def forward_kinematics_chain(self, chain_joint_data, q):
+        q = np.asarray(q, dtype=float)
+        T = np.eye(4, dtype=float)
+        q_idx = 0
+        for joint in chain_joint_data:
+            T = T @ self.origin_transform(joint["xyz"], joint["rpy"])
+            if joint["type"] == "revolute":
+                T = T @ self.axis_rotation(joint["axis"], q[q_idx])
+                q_idx += 1
+        return T
+
+    def pose_error(self, target_T, current_T):
+        pos_err = target_T[:3, 3] - current_T[:3, 3]
+        R_err = target_T[:3, :3] @ current_T[:3, :3].T
+        rot_err = 0.5 * np.array([
+            R_err[2, 1] - R_err[1, 2],
+            R_err[0, 2] - R_err[2, 0],
+            R_err[1, 0] - R_err[0, 1],
+        ], dtype=float)
+        return np.concatenate([pos_err, rot_err])
+
+    def numerical_jacobian_chain(self, chain_joint_data, q, eps=1e-6):
+        q = np.asarray(q, dtype=float)
+        J = np.zeros((6, len(q)), dtype=float)
+        T0 = self.forward_kinematics_chain(chain_joint_data, q)
+        for i in range(len(q)):
+            dq = np.zeros_like(q)
+            dq[i] = eps
+            T1 = self.forward_kinematics_chain(chain_joint_data, q + dq)
+            J[:, i] = self.pose_error(T1, T0) / eps
+        return J
+
+    def inverse_kinematics_chain(self, target_T, chain_joint_data, q0=None, max_iters=200, tol=1e-6, damping=1e-4):
+        dof = sum(1 for joint in chain_joint_data if joint["type"] == "revolute")
+        q = np.zeros(dof, dtype=float) if q0 is None else np.array(q0, dtype=float)
+        for _ in range(max_iters):
+            T = self.forward_kinematics_chain(chain_joint_data, q)
+            err = self.pose_error(target_T, T)
+            if np.linalg.norm(err) < tol:
+                return q
+            J = self.numerical_jacobian_chain(chain_joint_data, q)
+            dq = np.linalg.solve(J.T @ J + damping * np.eye(len(q)), J.T @ err)
+            q = q + dq
+            q = np.clip(q, -math.pi, math.pi)
+            if np.linalg.norm(dq) < tol:
+                return q
+        raise ValueError(self.tr_text("IK did not converge for one trajectory point.", "某个轨迹点的逆运动学未收敛。"))
 
     def apply_transparency(self):
         """Apply transparency to virtual loaded models"""
