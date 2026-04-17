@@ -14,7 +14,7 @@ from PyQt5.QtWidgets import (
     QMessageBox
 )
 from PyQt5.QtCore import Qt
-from simplify_mesh import create_detailed_approximation
+from simplify_mesh import create_detailed_approximation, get_available_convex_decomposition_backend
 
 class DecompDialog(QDialog):
     """Dialog for configuring mesh decomposition parameters"""
@@ -34,6 +34,20 @@ class DecompDialog(QDialog):
         
         # Main layout
         main_layout = QVBoxLayout(self)
+
+        backend = get_available_convex_decomposition_backend()
+        if backend is None:
+            info = QLabel(
+                "Convex decomposition backend not found. "
+                "Clicking OK will create fallback '_approx' collision meshes by copying the original files."
+            )
+        else:
+            info = QLabel(
+                f"Using convex decomposition backend: {backend}. "
+                "Higher maxConvexHulls preserves more detail but runs slower."
+            )
+        info.setWordWrap(True)
+        main_layout.addWidget(info)
         
         # Create table for mesh files and maxConvexHulls values
         self.mesh_table = QTableWidget()
@@ -141,7 +155,9 @@ class DecompDialog(QDialog):
         # If decomposition wasn't performed, show a warning
         if self.decomposed_mesh_files is None:
             self.perform_decomposition()
-        
+        if self.decomposed_mesh_files is None:
+            return
+
         super().accept()
     
     def reject(self):

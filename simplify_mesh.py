@@ -1,6 +1,32 @@
-import trimesh
 import os
+import shutil
 import numpy as np
+import trimesh
+
+
+def get_available_convex_decomposition_backend():
+    """Return the first available trimesh convex decomposition backend."""
+    try:
+        import importlib.util
+
+        for module_name in ("vhacdx", "coacd", "pyvhacd"):
+            if importlib.util.find_spec(module_name) is not None:
+                return module_name
+    except Exception:
+        pass
+    return None
+
+
+def export_mesh_fallback(mesh_file):
+    """Create a fallback _approx mesh by copying the original mesh file."""
+    file_path, file_ext = os.path.splitext(mesh_file)
+    output_file = f"{file_path}_approx{file_ext}"
+    shutil.copy2(mesh_file, output_file)
+    print(
+        f"Convex decomposition backend unavailable. "
+        f"Copied original mesh to fallback collision mesh '{output_file}'."
+    )
+    return output_file
 
 def create_detailed_approximation(mesh_files, maxConvexHulls=64):
     """
@@ -15,6 +41,7 @@ def create_detailed_approximation(mesh_files, maxConvexHulls=64):
         list: List of paths to the saved approximated mesh files
     """
     approximated_files = []
+    backend = get_available_convex_decomposition_backend()
     
     for mesh_file in mesh_files:
         # 1. Load the STL mesh
@@ -22,6 +49,10 @@ def create_detailed_approximation(mesh_files, maxConvexHulls=64):
         
         # 2. Print original mesh information
         print(f"Original mesh '{os.path.basename(mesh_file)}' has {mesh.faces.shape[0]} triangular faces")
+
+        if backend is None:
+            approximated_files.append(export_mesh_fallback(mesh_file))
+            continue
         
         try:
             # 3. Create a detailed approximation using convex decomposition (V-HACD algorithm)
@@ -60,7 +91,12 @@ def create_detailed_approximation(mesh_files, maxConvexHulls=64):
         except Exception as e:
             # Fallback to convex hull if decomposition fails
             print(f"Warning: Convex decomposition failed with error: {e}. Falling back to convex hull.")
-            approximated_mesh = mesh.convex_hull
+            try:
+                approximated_mesh = mesh.convex_hull
+            except Exception as hull_error:
+                print(f"Warning: Convex hull fallback failed with error: {hull_error}. Copying original mesh instead.")
+                approximated_files.append(export_mesh_fallback(mesh_file))
+                continue
         
         # 4. Print approximated mesh information
         print(f"Approximated mesh has {approximated_mesh.faces.shape[0]} triangular faces")

@@ -552,6 +552,23 @@ class URDFParser:
 
         
         return joint_positions, joint_vectors, joint_xs, joint_types
+
+    def get_chain_joint_data(self, chain):
+        """Return ordered joint metadata for a chain."""
+        joint_map = {joint["name"]: joint for joint in self.joints}
+        joint_data = []
+        for joint_name in chain["joint_names"]:
+            joint = joint_map[joint_name]
+            joint_data.append(
+                {
+                    "name": joint["name"],
+                    "type": joint["type"],
+                    "xyz": [float(v) for v in joint["origin"]["xyz"]],
+                    "rpy": [float(v) for v in joint["origin"]["rpy"]],
+                    "axis": [float(v) for v in joint["axis"]],
+                }
+            )
+        return joint_data
     
     def calculate_mdh_origin_position(self, joint_pos, joint_vector, joint_pos_next, joint_vector_next):
 
@@ -817,6 +834,207 @@ class URDFParser:
 
         # 最后一个joint的x轴
         return mdh_origins, mdh_zs, mdh_xs, mdh_parameters
+
+    def get_standard_dh_parameters(self, chain):
+        """
+        Get standard DH parameters for the current URDF.
+        Returns a list of [theta, d, a, alpha].
+
+        Note:
+            The third-party converter operates on the currently loaded URDF and
+            extracts one open-chain set of standard DH parameters. For the
+            common single-chain case this matches the selected chain.
+        """
+        from third_parties.urdf2dh import GenerateDhParams
+
+        generator = GenerateDhParams(self.urdf_file)
+        generator.parse_urdf()
+        generator.calculate_tfs_in_world_frame()
+        dh_parameters = generator.calculate_dh_params()
+        dh_parameters = [
+            [float(value) for value in row]
+            for row in dh_parameters
+            if np.all(np.isfinite(np.asarray(row, dtype=float)))
+        ]
+
+        revolute_joint_count = len(
+            [joint_type for joint_type in chain.get("joint_types", []) if joint_type == "revolute"]
+        )
+        if revolute_joint_count and len(dh_parameters) > revolute_joint_count:
+            dh_parameters = dh_parameters[:revolute_joint_count]
+        if revolute_joint_count and len(dh_parameters) != revolute_joint_count:
+            print(
+                "Warning: standard DH joint count does not match the selected chain "
+                f"({len(dh_parameters)} vs {revolute_joint_count})"
+            )
+
+        return dh_parameters
+
+    def get_dh_frames(self, chain, convention="mdh"):
+        """Return DH/MDH coordinate frames for display."""
+        convention = convention.lower()
+        if convention == "mdh":
+            origins, zs, xs, _ = self.get_mdh_parameters(chain)
+            return self._build_frame_descriptions(origins, xs, zs)
+
+        dh_parameters = self.get_standard_dh_parameters(chain)
+        return self._build_standard_dh_frames(dh_parameters)
+
+    def get_visual_dh_frame_transforms(self, chain, joint_values=None, convention="mdh"):
+        """Return 4x4 transforms for DH/MDH frames, optionally updated by joint values."""
+        convention = convention.lower()
+        joint_values = joint_values or []
+
+        if convention == "mdh":
+            mdh_frames = self.get_mdh_frames(chain)
+            return self.update_mdh_frames(mdh_frames, joint_values)
+
+        # The extracted Standard DH parameters are not always numerically
+        # consistent enough to drive the frame animation directly. For
+        # visualization, keep the zero-pose DH frame placement, then attach each
+        # frame rigidly to its corresponding URDF link so the displayed frames
+        # follow the actual robot motion.
+        zero_pose_frames = self._build_standard_dh_visual_frames(chain)
+        zero_transforms = self.forward_kinematics([0.0] * len(joint_values))
+        current_transforms = self.forward_kinematics(joint_values)
+        link_names = chain.get("link_names", [])
+
+        updated_frames = []
+        for i, frame in enumerate(zero_pose_frames):
+            if i < len(link_names) and link_names[i] in zero_transforms and link_names[i] in current_transforms:
+                zero_link_tf = zero_transforms[link_names[i]]
+                current_link_tf = current_transforms[link_names[i]]
+                updated_frames.append(current_link_tf @ np.linalg.inv(zero_link_tf) @ frame)
+            else:
+                updated_frames.append(frame.copy())
+        return updated_frames
+
+    def _build_standard_dh_visual_frames(self, chain):
+        dh_parameters = self.get_standard_dh_parameters(chain)
+        transforms = [np.eye(4)]
+        T = np.eye(4)
+        for theta, d, a, alpha in dh_parameters:
+            T = T @ self._dh_transform(theta, d, a, alpha, convention="standard")
+            transforms.append(T.copy())
+        return transforms
+
+    def get_dh_calibration(self, chain, convention="mdh"):
+        """Estimate a fixed post transform from DH/MDH FK to the URDF leaf frame."""
+        from codegen.forward_kinematics import FK_SYM
+
+        convention = convention.lower()
+        params = self.get_mdh_parameters(chain)[3] if convention == "mdh" else self.get_standard_dh_parameters(chain)
+        if not params:
+            return {"consistent": False, "tool_transform": np.eye(4).tolist(), "max_error": float("inf")}
+
+        target_link = chain["leaf"]
+        fk = FK_SYM(params, convention=convention)
+        sample_sets = [
+            [0.0] * len(params),
+            [0.2, -0.3, 0.4, -0.5, 0.2, 0.1, -0.2][:len(params)],
+            [0.1, 0.2, 0.3, 0.1, -0.2, 0.4, 0.5][:len(params)],
+        ]
+
+        urdf_zero = self.forward_kinematics(sample_sets[0])[target_link]
+        raw_zero = np.asarray(fk.calc_fk(*sample_sets[0]), dtype=float)
+        tool_transform = np.linalg.inv(raw_zero) @ urdf_zero
+
+        max_error = 0.0
+        for qs in sample_sets:
+            raw_fk = np.asarray(fk.calc_fk(*qs), dtype=float) @ tool_transform
+            urdf_fk = self.forward_kinematics(qs)[target_link]
+            pos_error = np.linalg.norm(raw_fk[:3, 3] - urdf_fk[:3, 3])
+            rot_error = np.linalg.norm(raw_fk[:3, :3] - urdf_fk[:3, :3])
+            max_error = max(max_error, pos_error + rot_error)
+
+        return {
+            "consistent": max_error < 1e-3,
+            "tool_transform": tool_transform.tolist(),
+            "max_error": float(max_error),
+        }
+
+    def _build_frame_descriptions(self, origins, xs, zs):
+        frames = []
+        for i, (origin, x_axis, z_axis) in enumerate(zip(origins, xs, zs)):
+            x_axis = self._normalize_vector(x_axis)
+            z_axis = self._normalize_vector(z_axis)
+            y_axis = self._normalize_vector(np.cross(z_axis, x_axis))
+            if np.linalg.norm(y_axis) == 0:
+                y_axis = np.array([0.0, 1.0, 0.0])
+            frames.append(
+                {
+                    "name": f"Frame {i}",
+                    "origin": np.asarray(origin, dtype=float),
+                    "x_axis": x_axis,
+                    "y_axis": y_axis,
+                    "z_axis": z_axis,
+                }
+            )
+        return frames
+
+    def _build_standard_dh_frames(self, dh_parameters):
+        frames = []
+        T = np.eye(4)
+        frames.append(self._frame_from_transform("Frame 0", T))
+
+        for i, (theta, d, a, alpha) in enumerate(dh_parameters, start=1):
+            T = T @ self._dh_transform(theta, d, a, alpha, convention="standard")
+            frames.append(self._frame_from_transform(f"Frame {i}", T))
+        return frames
+
+    def _frame_from_transform(self, name, transform):
+        return {
+            "name": name,
+            "origin": np.asarray(transform[:3, 3], dtype=float),
+            "x_axis": self._normalize_vector(transform[:3, 0]),
+            "y_axis": self._normalize_vector(transform[:3, 1]),
+            "z_axis": self._normalize_vector(transform[:3, 2]),
+        }
+
+    def _dh_transform(self, theta, d, a, alpha, convention="mdh"):
+        ct = math.cos(theta)
+        st = math.sin(theta)
+        ca = math.cos(alpha)
+        sa = math.sin(alpha)
+
+        T = np.eye(4)
+        if convention == "standard":
+            T[0, 0] = ct
+            T[0, 1] = -st * ca
+            T[0, 2] = st * sa
+            T[0, 3] = a * ct
+
+            T[1, 0] = st
+            T[1, 1] = ct * ca
+            T[1, 2] = -ct * sa
+            T[1, 3] = a * st
+
+            T[2, 1] = sa
+            T[2, 2] = ca
+            T[2, 3] = d
+            return T
+
+        T[0, 0] = ct
+        T[0, 1] = -st
+        T[0, 3] = a
+
+        T[1, 0] = st * ca
+        T[1, 1] = ct * ca
+        T[1, 2] = -sa
+        T[1, 3] = -d * sa
+
+        T[2, 0] = st * sa
+        T[2, 1] = ct * sa
+        T[2, 2] = ca
+        T[2, 3] = d * ca
+        return T
+
+    def _normalize_vector(self, vec):
+        arr = np.asarray(vec, dtype=float)
+        norm = np.linalg.norm(arr)
+        if norm == 0:
+            return arr
+        return arr / norm
 
 
 if __name__ == "__main__":

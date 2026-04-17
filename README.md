@@ -85,6 +85,55 @@ After clicking `ok` (this will take a while to do the convex decomposition) the 
 python main.py
 ```
 
+## Windows Packaging
+
+URDFly can be packaged as a Windows desktop app and launched directly with `URDFly.exe`.
+
+Recommended packaging scheme:
+
+- build a `PyInstaller one-folder` app in a dedicated `conda` environment
+- then create a normal Windows installer with `Inno Setup`
+
+This is the most reliable choice for `PyQt5 + VTK` on Windows.
+
+Recommended build on Windows:
+
+```bat
+build_windows_conda.bat
+```
+
+Quick build on Windows:
+
+```bat
+build_windows.bat
+```
+
+The packaged application will be generated in:
+
+```text
+dist\URDFly\URDFly.exe
+```
+
+Installer build on Windows:
+
+```bat
+build_windows_conda_installer.bat
+```
+
+Alternative installer build with pip:
+
+```bat
+build_windows_installer.bat
+```
+
+The installer will be generated in:
+
+```text
+dist_installer\URDFly-Setup.exe
+```
+
+Detailed steps are documented in [docs/Windows_Packaging.md](docs/Windows_Packaging.md).
+
 ## Project Structure
 
 - `main.py`: Main entry point for the application

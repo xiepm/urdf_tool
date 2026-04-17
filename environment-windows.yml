@@ -1,0 +1,15 @@
+name: urdfly-build
+channels:
+  - conda-forge
+dependencies:
+  - python=3.10
+  - numpy
+  - sympy
+  - pyqt
+  - vtk
+  - anytree
+  - trimesh
+  - transformations
+  - pip
+  - pip:
+      - pyinstaller
