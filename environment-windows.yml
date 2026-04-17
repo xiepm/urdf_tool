@@ -1,4 +1,4 @@
-name: urdfly-build
+name: urdf_tool-build
 channels:
   - conda-forge
 dependencies:

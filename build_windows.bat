@@ -15,14 +15,14 @@ echo [3/4] Installing build dependencies...
 python -m pip install -r requirements-build.txt
 if errorlevel 1 goto :error
 
-echo [4/4] Building URDFly.exe with PyInstaller...
-pyinstaller --noconfirm URDFly.spec
+echo [4/4] Building urdf_tool.exe with PyInstaller...
+pyinstaller --noconfirm urdf_tool.spec
 if errorlevel 1 goto :error
 
 echo.
 echo Build finished.
-echo Output folder: %~dp0dist\URDFly
-echo Launch file : %~dp0dist\URDFly\URDFly.exe
+echo Output folder: %~dp0dist\urdf_tool
+echo Launch file : %~dp0dist\urdf_tool\urdf_tool.exe
 exit /b 0
 
 :error

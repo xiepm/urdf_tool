@@ -1,6 +1,6 @@
-# URDFly
+# urdf_tool
 
-URDFly 是一个面向机器人 URDF 模型的可视化与分析工具，适合机械臂建模、运动学分析、DH/MDH 坐标系查看、URDF 编辑以及动力学回归代码生成等场景。
+`urdf_tool` 是一个面向机器人 URDF 模型的可视化与分析工具，适合机械臂建模、运动学分析、DH/MDH 坐标系查看、URDF 编辑以及动力学回归代码生成等场景。
 
 <p align="center">
   <img src="assets/gx7.png" width="80%" />
@@ -12,7 +12,7 @@ URDFly 是一个面向机器人 URDF 模型的可视化与分析工具，适合�
 
 ## 项目简介
 
-URDFly 基于 Python 开发，围绕 URDF（Unified Robot Description Format）模型提供了一套较完整的桌面工具链，主要包括：
+`urdf_tool` 基于 Python 开发，围绕 URDF（Unified Robot Description Format）模型提供了一套较完整的桌面工具链，主要包括：
 
 - URDF 模型解析与结构查看
 - 机器人三维可视化
@@ -95,7 +95,7 @@ python main.py
 
 ## Windows 打包
 
-URDFly 已补充 Windows 桌面打包方案，可以生成可直接分发的 `exe` 或安装包。
+`urdf_tool` 已补充 Windows 桌面打包方案，可以生成可直接分发的 `exe` 或安装包。
 
 ### 推荐方案
 
@@ -118,7 +118,7 @@ build_windows_conda.bat
 生成的程序目录位于：
 
 ```text
-dist\URDFly\URDFly.exe
+dist\urdf_tool\urdf_tool.exe
 ```
 
 ### 生成安装包
@@ -132,7 +132,7 @@ build_windows_conda_installer.bat
 生成的安装包位于：
 
 ```text
-dist_installer\URDFly-Setup.exe
+dist_installer\urdf_tool-Setup.exe
 ```
 
 ### 备用方案

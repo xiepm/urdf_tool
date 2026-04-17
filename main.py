@@ -114,7 +114,7 @@ class URDFViewer(QMainWindow):
     def init_ui(self):
         """Initialize the user interface"""
         self._ui_ready = False
-        self.setWindowTitle("URDFly")
+        self.setWindowTitle("urdf_tool")
         self.apply_app_style()
         
         # Set window size
@@ -197,9 +197,9 @@ class URDFViewer(QMainWindow):
         center_layout.setSpacing(10)
 
         # Left panel header
-        app_title = QLabel("URDFly")
+        app_title = QLabel("urdf_tool")
         app_title.setObjectName("AppTitle")
-        app_subtitle = QLabel("Inspect robots, tune joints, and work with DH tools")
+        app_subtitle = QLabel("URDF 模型查看、编辑、坐标系分析与代码生成工具")
         app_subtitle.setObjectName("AppSubtitle")
         app_subtitle.setWordWrap(True)
         left_layout.addWidget(app_title)

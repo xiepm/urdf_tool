@@ -15,16 +15,16 @@ call conda env update -f environment-windows.yml --prune
 if errorlevel 1 goto :error
 
 echo [2/4] Activating conda environment...
-call conda activate urdfly-build
+call conda activate urdf_tool-build
 if errorlevel 1 goto :error
 
-echo [3/4] Building URDFly.exe with PyInstaller...
-pyinstaller --noconfirm URDFly.spec
+echo [3/4] Building urdf_tool.exe with PyInstaller...
+pyinstaller --noconfirm urdf_tool.spec
 if errorlevel 1 goto :error
 
 echo [4/4] Build finished.
-echo Output folder: %~dp0dist\URDFly
-echo Launch file : %~dp0dist\URDFly\URDFly.exe
+echo Output folder: %~dp0dist\urdf_tool
+echo Launch file : %~dp0dist\urdf_tool\urdf_tool.exe
 exit /b 0
 
 :error

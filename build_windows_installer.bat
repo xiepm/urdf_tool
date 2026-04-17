@@ -23,7 +23,7 @@ if errorlevel 1 goto :error
 
 echo.
 echo Installer finished.
-echo Output file: %~dp0dist_installer\URDFly-Setup.exe
+echo Output file: %~dp0dist_installer\urdf_tool-Setup.exe
 exit /b 0
 
 :error
