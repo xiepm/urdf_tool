@@ -1,0 +1,94 @@
+robot_name: dh_robot
+dh_convention: standard
+joints:
+  - joint_name: joint1
+    theta_offset: 0.0
+    d: 0.1273
+    a: 0.0
+    alpha: 1.5707963268
+    limits:
+      lower: -3.1415926536
+      upper: 3.1415926536
+      effort_min: -150.0
+      effort_max: 150.0
+      vel_min: -3.14
+      vel_max: 3.14
+
+  - joint_name: joint2
+    theta_offset: 0.0
+    d: 0.0
+    a: -0.425
+    alpha: 0.0
+    limits:
+      lower: -3.1415926536
+      upper: 3.1415926536
+      effort_min: -150.0
+      effort_max: 150.0
+      vel_min: -3.14
+      vel_max: 3.14
+
+  - joint_name: joint3
+    theta_offset: 0.0
+    d: 0.0
+    a: -0.39225
+    alpha: 0.0
+    limits:
+      lower: -3.1415926536
+      upper: 3.1415926536
+      effort_min: -150.0
+      effort_max: 150.0
+      vel_min: -3.14
+      vel_max: 3.14
+
+  - joint_name: joint4
+    theta_offset: 0.0
+    d: 0.10915
+    a: 0.0
+    alpha: 1.5707963268
+    limits:
+      lower: -3.1415926536
+      upper: 3.1415926536
+      effort_min: -150.0
+      effort_max: 150.0
+      vel_min: -3.14
+      vel_max: 3.14
+
+  - joint_name: joint5
+    theta_offset: 0.0
+    d: 0.09465
+    a: 0.0
+    alpha: -1.5707963268
+    limits:
+      lower: -3.1415926536
+      upper: 3.1415926536
+      effort_min: -150.0
+      effort_max: 150.0
+      vel_min: -3.14
+      vel_max: 3.14
+
+  - joint_name: joint6
+    theta_offset: 0.0
+    d: 0.0823
+    a: 0.0
+    alpha: 0.0
+    limits:
+      lower: -3.1415926536
+      upper: 3.1415926536
+      effort_min: -150.0
+      effort_max: 150.0
+      vel_min: -3.14
+      vel_max: 3.14
+
+
+tool_offset:
+  xyz:
+    - 0.0
+    - 0.0
+    - 0.0
+
+  rpy:
+    - 0.0
+    - 0.0
+    - 0.0
+
+

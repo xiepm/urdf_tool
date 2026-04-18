@@ -705,169 +705,31 @@ class URDFParser:
             
     def get_mdh_parameters(self, chain):
         """
-        Get the MDH parameters of the chain.
-        Returns a list of dictionaries, each containing the MDH parameters of a joint.
+        Get the MDH parameters of the chain under the explicit convention:
+        link frame == DH/MDH frame.
         """
-        # https://zhuanlan.zhihu.com/p/285759868
-        joint_positions, joint_vectors, joint_xs, joint_types = self.get_joint_axes(chain)
-
-
-        # skip fixed joints
-        joint_positions = [joint_positions[i] for i, t in enumerate(joint_types) if t=='revolute' or t =='base']
-        joint_vectors = [joint_vectors[i] for i, t in enumerate(joint_types) if t=='revolute' or t =='base']
-        joint_xs = [joint_xs[i] for i, t in enumerate(joint_types) if t=='revolute' or t =='base']
-
-        num_joints = len(joint_positions) - 1 # not base
-        
-        mdh_origins = []
-        mdh_zs = []
-        mdh_xs = []
-        mdh_cases = []
-    
-        for i in range(num_joints):
-
-            # zi
-            joint_pos = joint_positions[i]
-            joint_vector = joint_vectors[i]
-            joint_x = joint_xs[i]
-
-            # zi+1
-            joint_pos_next = joint_positions[i+1]
-            joint_vector_next = joint_vectors[i+1]
-
-            # 建立第i个坐标系的原点oi
-            
-            oi, case, common_perpendicular = self.calculate_mdh_origin_position(joint_pos, joint_vector, joint_pos_next, joint_vector_next)
-            mdh_cases.append(case)
-
-            
-            mdh_origins.append(oi)
-            mdh_zs.append(joint_vector)
-            
-            if case == 'coincident':
-                xi = joint_x
-
-            if case == 'skew' or case == 'intersect':
-
-                xi = np.cross(joint_vector, joint_vector_next)
-                xi = xi / np.linalg.norm(xi)
-                
-            if case == 'parallel':
-                xi = common_perpendicular[1] - common_perpendicular[0]
-                xi = xi / np.linalg.norm(xi)
-
-            mdh_xs.append(xi)
-
-        # 最后一个joint
-        mdh_origins.append(joint_positions[-1])
-        mdh_zs.append(joint_vectors[-1])
-        mdh_xs.append(joint_xs[-1])
+        link_transforms = self._get_revolute_link_frame_transforms(chain)
+        mdh_origins = [tf[:3, 3].copy() for tf in link_transforms]
+        mdh_zs = [self._normalize_vector(tf[:3, 2]) for tf in link_transforms]
+        mdh_xs = [self._normalize_vector(tf[:3, 0]) for tf in link_transforms]
 
         mdh_parameters = []
+        for prev_tf, curr_tf in zip(link_transforms[:-1], link_transforms[1:]):
+            rel_tf = np.linalg.inv(prev_tf) @ curr_tf
+            mdh_parameters.append(list(self._transform_to_mdh(rel_tf)))
 
-        for i in range(num_joints):
-            
-            # oi-1
-            o_prev = mdh_origins[i]
-            # zi-1, unit vector from oi-1
-            z_prev = mdh_zs[i]
-            # xi-1, unit vector from oi-1
-            x_prev = mdh_xs[i]
-
-            # oi
-            oi = mdh_origins[i+1]
-            # zi, unit vector from oi
-            zi = mdh_zs[i+1]
-            # xi, unit vector from oi
-            xi = mdh_xs[i+1]
-            
-            case = mdh_cases[i]
-
-            # theta, 绕着zi轴，从xi-1转动到xi的角度
-               
-            # d, 沿着zi轴，从xi-1到xi的距离
-            
-            # a，沿着xi-1轴，从zi-1到zi的距离
-                
-            # alpha, 绕着xi-1轴，从zi-1转动到zi的角度
-            
-            
-            """theta"""          
-            # Project xi-1 and xi onto the plane perpendicular to zi
-            p_prev = x_prev - np.dot(x_prev, zi) * zi
-            pi = xi - np.dot(xi, zi) * zi
-                
-            # Normalize the projected vectors
-            pi_norm = pi / np.linalg.norm(pi)
-            p_prev_norm = p_prev / np.linalg.norm(p_prev)
-            
-            # Calculate cosine and sine of the angle
-            cos_theta = np.dot(p_prev_norm, pi_norm)
-            sin_theta = np.dot(np.cross(p_prev_norm, pi_norm), zi)
-            
-            # Compute the directed angle using arctan2
-            theta = np.arctan2(sin_theta, cos_theta)
-            
-            """d"""
-            d = (oi - o_prev).dot(zi)
-            
-            """a"""
-            a = (oi - o_prev).dot(x_prev)
-        
-            """alpha"""
-            # Project zi-1 and zi onto the plane perpendicular to xi-1
-            p_prev = z_prev - np.dot(z_prev, x_prev) * x_prev
-            pi = zi - np.dot(zi, x_prev) * x_prev
-            
-            # Normalize the projected vectors
-            pi_norm = pi / np.linalg.norm(pi)
-            p_prev_norm = p_prev / np.linalg.norm(p_prev)
-            
-            # Calculate cosine and sine of the angle
-            cos_theta = np.dot(p_prev_norm, pi_norm)
-            sin_theta = np.dot(np.cross(p_prev_norm, pi_norm), x_prev)
-            
-            # Compute the directed angle using arctan2
-            alpha = np.arctan2(sin_theta, cos_theta)            
-            
-            mdh_parameters.append([theta, d, a, alpha])
-
-        # 最后一个joint的x轴
         return mdh_origins, mdh_zs, mdh_xs, mdh_parameters
 
     def get_standard_dh_parameters(self, chain):
         """
-        Get standard DH parameters for the current URDF.
-        Returns a list of [theta, d, a, alpha].
-
-        Note:
-            The third-party converter operates on the currently loaded URDF and
-            extracts one open-chain set of standard DH parameters. For the
-            common single-chain case this matches the selected chain.
+        Get standard DH parameters for the current URDF under the explicit
+        convention: link frame == DH frame.
         """
-        from third_parties.urdf2dh import GenerateDhParams
-
-        generator = GenerateDhParams(self.urdf_file)
-        generator.parse_urdf()
-        generator.calculate_tfs_in_world_frame()
-        dh_parameters = generator.calculate_dh_params()
-        dh_parameters = [
-            [float(value) for value in row]
-            for row in dh_parameters
-            if np.all(np.isfinite(np.asarray(row, dtype=float)))
-        ]
-
-        revolute_joint_count = len(
-            [joint_type for joint_type in chain.get("joint_types", []) if joint_type == "revolute"]
-        )
-        if revolute_joint_count and len(dh_parameters) > revolute_joint_count:
-            dh_parameters = dh_parameters[:revolute_joint_count]
-        if revolute_joint_count and len(dh_parameters) != revolute_joint_count:
-            print(
-                "Warning: standard DH joint count does not match the selected chain "
-                f"({len(dh_parameters)} vs {revolute_joint_count})"
-            )
-
+        link_transforms = self._get_revolute_link_frame_transforms(chain)
+        dh_parameters = []
+        for prev_tf, curr_tf in zip(link_transforms[:-1], link_transforms[1:]):
+            rel_tf = np.linalg.inv(prev_tf) @ curr_tf
+            dh_parameters.append(list(self._transform_to_standard_dh(rel_tf)))
         return dh_parameters
 
     def get_dh_frames(self, chain, convention="mdh"):
@@ -889,32 +751,16 @@ class URDFParser:
             mdh_frames = self.get_mdh_frames(chain)
             return self.update_mdh_frames(mdh_frames, joint_values)
 
-        # The extracted Standard DH parameters are not always numerically
-        # consistent enough to drive the frame animation directly. For
-        # visualization, keep the zero-pose DH frame placement, then attach each
-        # frame rigidly to its corresponding URDF link so the displayed frames
-        # follow the actual robot motion.
-        zero_pose_frames = self._build_standard_dh_visual_frames(chain)
-        zero_transforms = self.forward_kinematics([0.0] * len(joint_values))
-        current_transforms = self.forward_kinematics(joint_values)
-        link_names = chain.get("link_names", [])
+        return self._build_standard_dh_visual_frames(chain, joint_values)
 
-        updated_frames = []
-        for i, frame in enumerate(zero_pose_frames):
-            if i < len(link_names) and link_names[i] in zero_transforms and link_names[i] in current_transforms:
-                zero_link_tf = zero_transforms[link_names[i]]
-                current_link_tf = current_transforms[link_names[i]]
-                updated_frames.append(current_link_tf @ np.linalg.inv(zero_link_tf) @ frame)
-            else:
-                updated_frames.append(frame.copy())
-        return updated_frames
-
-    def _build_standard_dh_visual_frames(self, chain):
+    def _build_standard_dh_visual_frames(self, chain, joint_values=None):
         dh_parameters = self.get_standard_dh_parameters(chain)
+        joint_values = joint_values or []
         transforms = [np.eye(4)]
         T = np.eye(4)
-        for theta, d, a, alpha in dh_parameters:
-            T = T @ self._dh_transform(theta, d, a, alpha, convention="standard")
+        for i, (theta, d, a, alpha) in enumerate(dh_parameters):
+            q = joint_values[i] if i < len(joint_values) else 0.0
+            T = T @ self._dh_transform(theta + q, d, a, alpha, convention="standard")
             transforms.append(T.copy())
         return transforms
 
@@ -981,6 +827,52 @@ class URDFParser:
             T = T @ self._dh_transform(theta, d, a, alpha, convention="standard")
             frames.append(self._frame_from_transform(f"Frame {i}", T))
         return frames
+
+    def _get_revolute_link_frame_transforms(self, chain):
+        """
+        Return the base link frame plus one link frame for each revolute joint.
+        This enforces the modeling rule: link frame == DH frame.
+        """
+        link_transforms = chain.get("link_transforms", [])
+        joint_types = chain.get("joint_types", [])
+        if not link_transforms:
+            return [np.eye(4)]
+
+        selected = [np.asarray(link_transforms[0], dtype=float)]
+        for i, joint_type in enumerate(joint_types):
+            if joint_type == "revolute" and i + 1 < len(link_transforms):
+                selected.append(np.asarray(link_transforms[i + 1], dtype=float))
+        return selected
+
+    def _transform_to_standard_dh(self, transform):
+        """Inverse standard DH from a homogeneous transform."""
+        A = np.asarray(transform, dtype=float)
+        d = float(A[2, 3])
+        theta = math.atan2(float(A[1, 0]), float(A[0, 0]))
+        alpha = math.atan2(float(A[2, 1]), float(A[2, 2]))
+
+        ct = math.cos(theta)
+        st = math.sin(theta)
+        if abs(ct) >= abs(st):
+            a = float(A[0, 3]) / ct if abs(ct) > 1e-9 else 0.0
+        else:
+            a = float(A[1, 3]) / st if abs(st) > 1e-9 else 0.0
+        return theta, d, a, alpha
+
+    def _transform_to_mdh(self, transform):
+        """Inverse modified DH from a homogeneous transform."""
+        A = np.asarray(transform, dtype=float)
+        theta = math.atan2(float(-A[0, 1]), float(A[0, 0]))
+        alpha = math.atan2(float(-A[1, 2]), float(A[2, 2]))
+        a = float(A[0, 3])
+
+        ca = math.cos(alpha)
+        sa = math.sin(alpha)
+        if abs(ca) >= abs(sa):
+            d = float(A[2, 3]) / ca if abs(ca) > 1e-9 else 0.0
+        else:
+            d = float(-A[1, 3]) / sa if abs(sa) > 1e-9 else 0.0
+        return theta, d, a, alpha
 
     def _frame_from_transform(self, name, transform):
         return {

@@ -35,10 +35,12 @@ from PyQt5.QtWidgets import (
     QHeaderView,
     QComboBox,
     QScrollArea,
+    QSplitter,
     QDesktopWidget,
 )
 from xml_editor import XMLEditor
 from mdh_dialog import MDHDialog
+from dh_conversion_dialog import DHConversionDialog
 from decomp_dialog import DecompDialog
 from PyQt5.QtCore import Qt, QUrl, QTimer
 from PyQt5.QtGui import QDragEnterEvent, QDropEvent
@@ -97,6 +99,8 @@ class URDFViewer(QMainWindow):
         self.chains = []  # List to store kinematic chains
         self.mdh_frames_actors = []  # List to store DH/MDH frame actors
         self.mdh_text_actors = []  # List to store DH/MDH frame text actors
+        self.joint_axis_actors = []  # List to store joint axis actors
+        self.joint_axis_text_actors = []  # List to store joint axis labels
         self.current_dh_frame_convention = "mdh"
         self.selected_chain = None  # Currently selected chain
         self.selected_chain_index = 0  # Index of the currently selected chain
@@ -109,6 +113,7 @@ class URDFViewer(QMainWindow):
         self.joint_value_labels = []  # List to store joint value labels
         self.display_in_degrees = False  # False: rad, True: deg
         self.dh_tools_window = None
+        self.dh_conversion_window = None
         self.trajectory_timer = QTimer(self)
         self.trajectory_timer.setSingleShot(True)
         self.trajectory_timer.timeout.connect(self.advance_trajectory_frame)
@@ -136,7 +141,7 @@ class URDFViewer(QMainWindow):
         y = (screen.height() - window_height) // 2
         
         # Set window geometry to be centered on screen
-        self.setGeometry(x, y, window_width, window_height)
+        self.setGeometry(x, y, 1540, window_height)
 
         # Create central widget and main layout
         central_widget = QWidget()
@@ -262,6 +267,9 @@ class URDFViewer(QMainWindow):
         # Create MDH button
         self.btn_mdh = QPushButton("DH Tools")
         self.btn_mdh.clicked.connect(self.show_mdh_parameters)
+
+        self.btn_dh_convert = QPushButton("DH Convert")
+        self.btn_dh_convert.clicked.connect(self.show_dh_conversion_dialog)
         
         self.btn_decomp = QPushButton("Collision Approx")
         self.btn_decomp.clicked.connect(self.decompose_collision_meshes)
@@ -283,6 +291,7 @@ class URDFViewer(QMainWindow):
         analysis_layout = QVBoxLayout()
         analysis_layout.setSpacing(10)
         analysis_layout.addWidget(self.btn_mdh)
+        analysis_layout.addWidget(self.btn_dh_convert)
         self.analysis_group.setLayout(analysis_layout)
 
         self.advanced_group = QGroupBox("Advanced")
@@ -337,11 +346,16 @@ class URDFViewer(QMainWindow):
         self.cb_collision = QCheckBox("Collision Meshes")
         self.cb_collision.setChecked(True)
         self.cb_collision.stateChanged.connect(self.toggle_collision)
+
+        self.cb_joint_axes = QCheckBox("Joint Axes")
+        self.cb_joint_axes.setChecked(False)
+        self.cb_joint_axes.stateChanged.connect(self.toggle_joint_axes)
         
         visibility_layout.addWidget(self.cb_link_frames)
         visibility_layout.addWidget(self.cb_mdh_frames)
         visibility_layout.addWidget(self.dh_frame_combo)
         visibility_layout.addWidget(self.cb_xray_frames)
+        visibility_layout.addWidget(self.cb_joint_axes)
         visibility_layout.addWidget(self.cb_collision)
 
         self.visibility_group.setLayout(visibility_layout)
@@ -407,8 +421,16 @@ class URDFViewer(QMainWindow):
         self.btn_view_collision.clicked.connect(
             lambda checked: self.cb_collision.setChecked(checked)
         )
+        self.btn_view_joint_axes = QPushButton("Axes")
+        self.btn_view_joint_axes.setObjectName("ViewportToggle")
+        self.btn_view_joint_axes.setCheckable(True)
+        self.btn_view_joint_axes.setChecked(False)
+        self.btn_view_joint_axes.clicked.connect(
+            lambda checked: self.cb_joint_axes.setChecked(checked)
+        )
         viewport_header_layout.addWidget(self.btn_view_link_frames)
         viewport_header_layout.addWidget(self.btn_view_dh_frames)
+        viewport_header_layout.addWidget(self.btn_view_joint_axes)
         viewport_header_layout.addWidget(self.btn_view_collision)
         center_layout.addWidget(viewport_header)
         center_layout.addWidget(self.vtk_widget, 1)
@@ -438,7 +460,9 @@ class URDFViewer(QMainWindow):
         # Create a group box to contain the scroll area
         self.joint_group = QGroupBox("Pose")
         joint_group_layout = QVBoxLayout(self.joint_group)
+        joint_group_layout.setContentsMargins(12, 10, 12, 12)
         joint_group_layout.setSpacing(12)
+        joint_scroll_area.setMinimumHeight(520)
         
         # Add reset and random buttons
         buttons_layout = QHBoxLayout()
@@ -470,7 +494,9 @@ class URDFViewer(QMainWindow):
 
         self.trajectory_group = QGroupBox("Trajectory")
         trajectory_group_layout = QVBoxLayout(self.trajectory_group)
-        trajectory_group_layout.setSpacing(10)
+        trajectory_group_layout.setContentsMargins(12, 10, 12, 12)
+        trajectory_group_layout.setSpacing(8)
+        self.trajectory_group.setMaximumHeight(155)
         self.trajectory_status = QLabel("No trajectory loaded")
         self.trajectory_status.setWordWrap(True)
         trajectory_group_layout.addWidget(self.trajectory_status)
@@ -493,12 +519,12 @@ class URDFViewer(QMainWindow):
         trajectory_group_layout.addWidget(self.trajectory_frame_label)
 
         right_scroll_layout.addWidget(self.trajectory_group)
-        right_scroll_layout.addWidget(self.joint_group)
+        right_scroll_layout.addWidget(self.joint_group, 1)
         right_scroll_layout.addStretch()
         right_layout.addWidget(right_scroll_area, 1)
         
         # Set fixed width for right panel
-        right_scroll.setFixedWidth(376)
+        right_scroll.setFixedWidth(470)
 
         # Add panels to main layout
         main_layout.addWidget(left_scroll)
@@ -559,9 +585,17 @@ class URDFViewer(QMainWindow):
             try:
                 if sip.isdeleted(self.dh_tools_window):
                     self.dh_tools_window = None
-                    return
-                self.dh_tools_window.current_language = self.current_language
-                self.dh_tools_window.retranslate_ui()
+                else:
+                    self.dh_tools_window.current_language = self.current_language
+                    self.dh_tools_window.retranslate_ui()
+            except Exception:
+                pass
+        if self.dh_conversion_window is not None:
+            try:
+                if sip.isdeleted(self.dh_conversion_window):
+                    self.dh_conversion_window = None
+                else:
+                    self.dh_conversion_window.current_language = self.current_language
             except Exception:
                 pass
 
@@ -614,6 +648,9 @@ class URDFViewer(QMainWindow):
         btn_mdh = self._qt_alive("btn_mdh")
         if btn_mdh is not None:
             btn_mdh.setText(self.tr_text("DH Tools", "DH 工具"))
+        btn_dh_convert = self._qt_alive("btn_dh_convert")
+        if btn_dh_convert is not None:
+            btn_dh_convert.setText(self.tr_text("DH Convert", "DH 转换"))
         btn_decomp = self._qt_alive("btn_decomp")
         if btn_decomp is not None:
             btn_decomp.setText(self.tr_text("Collision Approx", "碰撞近似"))
@@ -629,6 +666,9 @@ class URDFViewer(QMainWindow):
         cb_xray_frames = self._qt_alive("cb_xray_frames")
         if cb_xray_frames is not None:
             cb_xray_frames.setText(self.tr_text("X-Ray With Frames", "显示坐标系时透视"))
+        cb_joint_axes = self._qt_alive("cb_joint_axes")
+        if cb_joint_axes is not None:
+            cb_joint_axes.setText(self.tr_text("Joint Axes", "关节转轴"))
         cb_collision = self._qt_alive("cb_collision")
         if cb_collision is not None:
             cb_collision.setText(self.tr_text("Collision Meshes", "碰撞网格"))
@@ -679,6 +719,9 @@ class URDFViewer(QMainWindow):
         btn_view_dh_frames = self._qt_alive("btn_view_dh_frames")
         if btn_view_dh_frames is not None:
             btn_view_dh_frames.setText("DH")
+        btn_view_joint_axes = self._qt_alive("btn_view_joint_axes")
+        if btn_view_joint_axes is not None:
+            btn_view_joint_axes.setText(self.tr_text("Axes", "转轴"))
         btn_view_collision = self._qt_alive("btn_view_collision")
         if btn_view_collision is not None:
             btn_view_collision.setText(self.tr_text("Collision", "碰撞"))
@@ -968,6 +1011,14 @@ class URDFViewer(QMainWindow):
                 # Populate the chain tree
                 self.populate_chain_tree()
 
+                if hasattr(self, "cb_joint_axes") and self.cb_joint_axes.isChecked():
+                    self.update_joint_axis_overlays(
+                        joint_names=joint_names,
+                        joint_frames=joint_frames,
+                        joint_axes=joint_axes,
+                        joint_types=joint_types,
+                    )
+
                 # Reset camera to show all actors
                 self.renderer.ResetCamera()
                 self.vtk_widget.GetRenderWindow().Render()
@@ -1066,6 +1117,8 @@ class URDFViewer(QMainWindow):
         for text_actor in self.mdh_text_actors:
             self.renderer.RemoveActor(text_actor)
         self.mdh_text_actors = []
+
+        self.clear_joint_axis_overlays()
         
         # Reset selected chain and current URDF file
         self.selected_chain = None
@@ -1175,6 +1228,26 @@ class URDFViewer(QMainWindow):
         # Update the rendering
         self.vtk_widget.GetRenderWindow().Render()
 
+    def toggle_joint_axes(self, state):
+        """Toggle visibility of revolute joint axes."""
+        visible = state == Qt.Checked
+        if hasattr(self, "btn_view_joint_axes"):
+            self.btn_view_joint_axes.setChecked(visible)
+
+        if visible:
+            if not self.current_urdf_file:
+                QMessageBox.warning(self, "Warning", "Please load a URDF file first.")
+                self.cb_joint_axes.setChecked(False)
+                return
+            self.update_joint_axis_overlays()
+        else:
+            for actor in self.joint_axis_actors:
+                actor.SetVisibility(False)
+            for text_actor in self.joint_axis_text_actors:
+                text_actor.SetVisibility(False)
+
+        self.vtk_widget.GetRenderWindow().Render()
+
     def toggle_mdh_frames(self, state):
         """Toggle visibility of DH/MDH frames"""
         visible = state == Qt.Checked
@@ -1258,8 +1331,19 @@ class URDFViewer(QMainWindow):
             axes = vtk.vtkAxesActor()
             axes.SetTotalLength(0.08, 0.08, 0.08)
             axes.SetShaftType(0)
-            axes.SetAxisLabels(0)
+            axes.SetAxisLabels(1)
             axes.SetCylinderRadius(0.025)
+            axes.SetConeRadius(0.12)
+            axes.SetSphereRadius(0.10)
+            for caption in (
+                axes.GetXAxisCaptionActor2D(),
+                axes.GetYAxisCaptionActor2D(),
+                axes.GetZAxisCaptionActor2D(),
+            ):
+                caption.GetTextActor().SetTextScaleModeToNone()
+                caption.GetCaptionTextProperty().SetFontSize(7)
+                caption.SetWidth(0.018)
+                caption.SetHeight(0.010)
             
             # Create transform
             vtk_transform = vtk.vtkTransform()
@@ -1302,6 +1386,80 @@ class URDFViewer(QMainWindow):
         
         # Update the rendering
         self.vtk_widget.GetRenderWindow().Render()
+
+    def clear_joint_axis_overlays(self):
+        for actor in self.joint_axis_actors:
+            self.renderer.RemoveActor(actor)
+        self.joint_axis_actors = []
+        for text_actor in self.joint_axis_text_actors:
+            self.renderer.RemoveActor(text_actor)
+        self.joint_axis_text_actors = []
+
+    def update_joint_axis_overlays(self, joint_names=None, joint_frames=None, joint_axes=None, joint_types=None):
+        """Rebuild revolute joint axis overlays in world coordinates."""
+        self.clear_joint_axis_overlays()
+        if not self.current_urdf_file:
+            return
+
+        if joint_names is None or joint_frames is None or joint_axes is None or joint_types is None:
+            parser = URDFParser(self.current_urdf_file)
+            (
+                _link_names,
+                _link_mesh_files,
+                _link_mesh_transformations,
+                _link_frames,
+                _link_colors,
+                joint_names,
+                joint_frames,
+                joint_types,
+                joint_axes,
+                _joint_parent_links,
+                _joint_child_links,
+                _collision_mesh_files,
+                _collision_mesh_transformations,
+            ) = parser.get_robot_info(qs=self.joint_values)
+
+        for joint_name, joint_frame, joint_axis, joint_type in zip(joint_names, joint_frames, joint_axes, joint_types):
+            if joint_type != "revolute":
+                continue
+
+            origin = np.asarray(joint_frame[:3, 3], dtype=float)
+            local_axis = np.asarray(joint_axis, dtype=float)
+            norm = np.linalg.norm(local_axis)
+            if norm < 1e-9:
+                continue
+            world_axis = np.asarray(joint_frame[:3, :3], dtype=float) @ (local_axis / norm)
+            endpoint = origin + world_axis * 0.14
+
+            line = vtk.vtkLineSource()
+            line.SetPoint1(origin.tolist())
+            line.SetPoint2(endpoint.tolist())
+
+            mapper = vtk.vtkPolyDataMapper()
+            mapper.SetInputConnection(line.GetOutputPort())
+
+            actor = vtk.vtkActor()
+            actor.SetMapper(mapper)
+            actor.GetProperty().SetColor(0.95, 0.45, 0.1)
+            actor.GetProperty().SetLineWidth(4.0)
+            actor.SetVisibility(self.cb_joint_axes.isChecked())
+            self.renderer.AddActor(actor)
+            self.joint_axis_actors.append(actor)
+
+            text_actor = vtk.vtkCaptionActor2D()
+            text_actor.SetCaption(f"{joint_name} axis")
+            text_actor.GetTextActor().SetTextScaleModeToNone()
+            text_actor.GetCaptionTextProperty().SetFontSize(15)
+            text_actor.GetCaptionTextProperty().SetColor(0.95, 0.45, 0.1)
+            text_actor.GetCaptionTextProperty().SetBold(True)
+            text_actor.SetAttachmentPoint(endpoint[0], endpoint[1], endpoint[2])
+            text_actor.BorderOff()
+            text_actor.LeaderOff()
+            text_actor.ThreeDimensionalLeaderOff()
+            text_actor.SetPadding(2)
+            text_actor.SetVisibility(self.cb_joint_axes.isChecked())
+            self.renderer.AddActor(text_actor)
+            self.joint_axis_text_actors.append(text_actor)
 
     def show_mdh_parameters(self):
         """Show MDH parameters in a dialog"""
@@ -1372,6 +1530,35 @@ class URDFViewer(QMainWindow):
 
     def on_dh_tools_window_closed(self, *_args):
         self.dh_tools_window = None
+
+    def show_dh_conversion_dialog(self):
+        """Open the DH/URDF conversion dialog."""
+        if self.dh_conversion_window is not None:
+            try:
+                if sip.isdeleted(self.dh_conversion_window):
+                    self.dh_conversion_window = None
+            except Exception:
+                self.dh_conversion_window = None
+        if self.dh_conversion_window is None:
+            self.dh_conversion_window = DHConversionDialog(
+                parent=self,
+                current_urdf_file=self.current_urdf_file,
+                language=self.current_language,
+            )
+            self.dh_conversion_window.setModal(False)
+            self.dh_conversion_window.setAttribute(Qt.WA_DeleteOnClose, True)
+            self.dh_conversion_window.destroyed.connect(self.on_dh_conversion_window_closed)
+        else:
+            self.dh_conversion_window.current_language = self.current_language
+            self.dh_conversion_window.current_urdf_file = self.current_urdf_file
+            if self.current_urdf_file:
+                self.dh_conversion_window.urdf_path_edit.setText(self.current_urdf_file)
+        self.dh_conversion_window.show()
+        self.dh_conversion_window.raise_()
+        self.dh_conversion_window.activateWindow()
+
+    def on_dh_conversion_window_closed(self, *_args):
+        self.dh_conversion_window = None
 
     def open_set_joints_dialog(self):
         """Open a dialog to input joint angles and apply them to the robot and sliders."""
@@ -1810,8 +1997,15 @@ class URDFViewer(QMainWindow):
     def apply_transparency(self):
         """Apply transparency to virtual loaded models"""
         transparency = self.get_effective_visual_opacity()
+        xray_enabled = (
+            hasattr(self, "cb_mdh_frames")
+            and self.cb_mdh_frames.isChecked()
+            and hasattr(self, "cb_xray_frames")
+            and self.cb_xray_frames.isChecked()
+        )
         for model in self.models:
             model.set_transparency(transparency)
+            model.set_xray_mode(xray_enabled)
         
         # Update the rendering
         self.vtk_widget.GetRenderWindow().Render()
@@ -1826,7 +2020,7 @@ class URDFViewer(QMainWindow):
             and self.cb_xray_frames.isChecked()
         )
         if xray_enabled:
-            return min(transparency, 0.28)
+            return min(transparency, 0.10)
         return transparency
 
     def create_joint_sliders(self):
@@ -2026,6 +2220,14 @@ class URDFViewer(QMainWindow):
         # Update DH/MDH frames if they are visible
         if hasattr(self, 'cb_mdh_frames') and self.cb_mdh_frames.isChecked() and self.selected_chain:
             self.create_mdh_frames(self.selected_chain)
+
+        if hasattr(self, 'cb_joint_axes') and self.cb_joint_axes.isChecked():
+            self.update_joint_axis_overlays(
+                joint_names=joint_names,
+                joint_frames=joint_frames,
+                joint_axes=joint_axes,
+                joint_types=joint_types,
+            )
         
         # Update the rendering
         self.vtk_widget.GetRenderWindow().Render()

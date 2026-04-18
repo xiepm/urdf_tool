@@ -1,0 +1,202 @@
+<?xml version="1.0" ?>
+<robot name="dh_robot">
+  <link name="base_link"/>
+  <link name="joint1_theta_lnk"/>
+  <link name="joint1_q_lnk"/>
+  <link name="joint1_d_lnk"/>
+  <link name="joint1_a_lnk"/>
+  <link name="link1"/>
+  <joint name="joint1_theta_fixed" type="fixed">
+    <parent link="base_link"/>
+    <child link="joint1_theta_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint1" type="revolute">
+    <parent link="joint1_theta_lnk"/>
+    <child link="joint1_q_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.141592654" upper="3.141592654" effort="150" velocity="3.14"/>
+  </joint>
+  <joint name="joint1_d_fixed" type="fixed">
+    <parent link="joint1_q_lnk"/>
+    <child link="joint1_d_lnk"/>
+    <origin xyz="0 0 0.1273" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint1_a_fixed" type="fixed">
+    <parent link="joint1_d_lnk"/>
+    <child link="joint1_a_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint1_alpha_fixed" type="fixed">
+    <parent link="joint1_a_lnk"/>
+    <child link="link1"/>
+    <origin xyz="0 0 0" rpy="1.570796327 0 0"/>
+  </joint>
+  <link name="joint2_theta_lnk"/>
+  <link name="joint2_q_lnk"/>
+  <link name="joint2_d_lnk"/>
+  <link name="joint2_a_lnk"/>
+  <link name="link2"/>
+  <joint name="joint2_theta_fixed" type="fixed">
+    <parent link="link1"/>
+    <child link="joint2_theta_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint2" type="revolute">
+    <parent link="joint2_theta_lnk"/>
+    <child link="joint2_q_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.141592654" upper="3.141592654" effort="150" velocity="3.14"/>
+  </joint>
+  <joint name="joint2_d_fixed" type="fixed">
+    <parent link="joint2_q_lnk"/>
+    <child link="joint2_d_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint2_a_fixed" type="fixed">
+    <parent link="joint2_d_lnk"/>
+    <child link="joint2_a_lnk"/>
+    <origin xyz="-0.425 0 0" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint2_alpha_fixed" type="fixed">
+    <parent link="joint2_a_lnk"/>
+    <child link="link2"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <link name="joint3_theta_lnk"/>
+  <link name="joint3_q_lnk"/>
+  <link name="joint3_d_lnk"/>
+  <link name="joint3_a_lnk"/>
+  <link name="link3"/>
+  <joint name="joint3_theta_fixed" type="fixed">
+    <parent link="link2"/>
+    <child link="joint3_theta_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint3" type="revolute">
+    <parent link="joint3_theta_lnk"/>
+    <child link="joint3_q_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.141592654" upper="3.141592654" effort="150" velocity="3.14"/>
+  </joint>
+  <joint name="joint3_d_fixed" type="fixed">
+    <parent link="joint3_q_lnk"/>
+    <child link="joint3_d_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint3_a_fixed" type="fixed">
+    <parent link="joint3_d_lnk"/>
+    <child link="joint3_a_lnk"/>
+    <origin xyz="-0.39225 0 0" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint3_alpha_fixed" type="fixed">
+    <parent link="joint3_a_lnk"/>
+    <child link="link3"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <link name="joint4_theta_lnk"/>
+  <link name="joint4_q_lnk"/>
+  <link name="joint4_d_lnk"/>
+  <link name="joint4_a_lnk"/>
+  <link name="link4"/>
+  <joint name="joint4_theta_fixed" type="fixed">
+    <parent link="link3"/>
+    <child link="joint4_theta_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint4" type="revolute">
+    <parent link="joint4_theta_lnk"/>
+    <child link="joint4_q_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.141592654" upper="3.141592654" effort="150" velocity="3.14"/>
+  </joint>
+  <joint name="joint4_d_fixed" type="fixed">
+    <parent link="joint4_q_lnk"/>
+    <child link="joint4_d_lnk"/>
+    <origin xyz="0 0 0.10915" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint4_a_fixed" type="fixed">
+    <parent link="joint4_d_lnk"/>
+    <child link="joint4_a_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint4_alpha_fixed" type="fixed">
+    <parent link="joint4_a_lnk"/>
+    <child link="link4"/>
+    <origin xyz="0 0 0" rpy="1.570796327 0 0"/>
+  </joint>
+  <link name="joint5_theta_lnk"/>
+  <link name="joint5_q_lnk"/>
+  <link name="joint5_d_lnk"/>
+  <link name="joint5_a_lnk"/>
+  <link name="link5"/>
+  <joint name="joint5_theta_fixed" type="fixed">
+    <parent link="link4"/>
+    <child link="joint5_theta_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint5" type="revolute">
+    <parent link="joint5_theta_lnk"/>
+    <child link="joint5_q_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.141592654" upper="3.141592654" effort="150" velocity="3.14"/>
+  </joint>
+  <joint name="joint5_d_fixed" type="fixed">
+    <parent link="joint5_q_lnk"/>
+    <child link="joint5_d_lnk"/>
+    <origin xyz="0 0 0.09465" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint5_a_fixed" type="fixed">
+    <parent link="joint5_d_lnk"/>
+    <child link="joint5_a_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint5_alpha_fixed" type="fixed">
+    <parent link="joint5_a_lnk"/>
+    <child link="link5"/>
+    <origin xyz="0 0 0" rpy="-1.570796327 0 0"/>
+  </joint>
+  <link name="joint6_theta_lnk"/>
+  <link name="joint6_q_lnk"/>
+  <link name="joint6_d_lnk"/>
+  <link name="joint6_a_lnk"/>
+  <link name="link6"/>
+  <joint name="joint6_theta_fixed" type="fixed">
+    <parent link="link5"/>
+    <child link="joint6_theta_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint6" type="revolute">
+    <parent link="joint6_theta_lnk"/>
+    <child link="joint6_q_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.141592654" upper="3.141592654" effort="150" velocity="3.14"/>
+  </joint>
+  <joint name="joint6_d_fixed" type="fixed">
+    <parent link="joint6_q_lnk"/>
+    <child link="joint6_d_lnk"/>
+    <origin xyz="0 0 0.0823" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint6_a_fixed" type="fixed">
+    <parent link="joint6_d_lnk"/>
+    <child link="joint6_a_lnk"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <joint name="joint6_alpha_fixed" type="fixed">
+    <parent link="joint6_a_lnk"/>
+    <child link="link6"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <link name="tool_link"/>
+  <joint name="tool_fixed" type="fixed">
+    <parent link="link6"/>
+    <child link="tool_link"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+</robot>

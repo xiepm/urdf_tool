@@ -123,6 +123,19 @@ class URDFModel:
         # Apply transparency to the actor
         self.actor.GetProperty().SetOpacity(transparency)
 
+    def set_xray_mode(self, enabled):
+        """Make the mesh easier to see through while keeping context visible."""
+        prop = self.actor.GetProperty()
+        if enabled:
+            prop.SetSpecular(0.0)
+            prop.SetDiffuse(0.18)
+            prop.SetAmbient(0.55)
+        else:
+            prop.SetAmbient(0.0)
+            if not self.is_highlighted:
+                prop.SetSpecular(0.0)
+                prop.SetDiffuse(1.0)
+
     def create_axes_actor(self, transform_matrix, axis_length=0.05, cylinder_radius=0.02, axis_text=None):
         """Create coordinate axes for this link with optional text at z-axis
         
