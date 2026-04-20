@@ -1,8 +1,10 @@
+"""VTK 模型包装模块，用于把连杆网格和坐标轴封装成可渲染对象。"""
+
 import vtk
 import os
 
 class URDFModel:
-    """Class to represent a URDF link with its mesh and transformation"""
+    """表示一个 link 或 collision 网格在 VTK 中的封装对象。"""
 
     def __init__(self, name, mesh_file, mesh_transform, link_frame, color=None, axis_text=None):
         self.name = name

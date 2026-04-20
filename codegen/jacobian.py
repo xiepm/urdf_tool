@@ -154,7 +154,15 @@ def generate_python_jacobian(dh_parameters, convention="mdh", tool_transform=Non
 # The Jacobian is returned in 6xn form: [linear; angular].
 """
 
-    code = f"""import numpy as np
+    code = f'''"""
+自动生成的雅可比矩阵示例脚本。
+
+用途：
+- 基于当前 DH 参数计算末端正运动学
+- 通过数值微分近似 6xn Jacobian
+"""
+
+import numpy as np
 
 CONVENTION = {convention!r}
 DH_PARAMETERS = np.array({dh_json}, dtype=float)
@@ -162,6 +170,7 @@ TOOL_TRANSFORM = np.array({tool_json}, dtype=float)
 
 
 def dh_transform(theta, d, a, alpha, convention=CONVENTION):
+    """根据单节 DH 参数生成局部齐次变换矩阵。"""
     ct, st = np.cos(theta), np.sin(theta)
     ca, sa = np.cos(alpha), np.sin(alpha)
 
@@ -182,6 +191,7 @@ def dh_transform(theta, d, a, alpha, convention=CONVENTION):
 
 
 def forward_kinematics(q):
+    """计算当前关节角下的末端位姿。"""
     q = np.asarray(q, dtype=float)
     T = np.eye(4, dtype=float)
     for i, (theta, d, a, alpha) in enumerate(DH_PARAMETERS):
@@ -190,6 +200,7 @@ def forward_kinematics(q):
 
 
 def pose_error(target_T, current_T):
+    """计算位姿误差，返回 `[位置误差; 旋转误差]` 形式的 6 维向量。"""
     pos_err = target_T[:3, 3] - current_T[:3, 3]
     R_err = target_T[:3, :3] @ current_T[:3, :3].T
     rot_err = 0.5 * np.array([
@@ -201,6 +212,12 @@ def pose_error(target_T, current_T):
 
 
 def numerical_jacobian(q, eps=1e-6):
+    """
+    使用前向差分近似计算 Jacobian。
+
+    注意：
+    - `eps` 是数值微分扰动量，过大或过小都会影响精度稳定性。
+    """
     q = np.asarray(q, dtype=float)
     J = np.zeros((6, len(q)), dtype=float)
     T0 = forward_kinematics(q)
@@ -215,6 +232,6 @@ def numerical_jacobian(q, eps=1e-6):
 if __name__ == "__main__":
     q = np.zeros(len(DH_PARAMETERS), dtype=float)
     print(numerical_jacobian(q))
-"""
+'''
 
     return usage, code

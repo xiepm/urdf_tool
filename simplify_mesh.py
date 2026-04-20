@@ -1,3 +1,9 @@
+"""
+碰撞网格近似工具函数。
+
+负责检测可用的凸分解后端，并为 mesh 生成 `_approx` 近似文件。
+"""
+
 import os
 import shutil
 import numpy as np
@@ -5,7 +11,7 @@ import trimesh
 
 
 def get_available_convex_decomposition_backend():
-    """Return the first available trimesh convex decomposition backend."""
+    """返回当前环境中可用的第一个 trimesh 凸分解后端。"""
     try:
         import importlib.util
 
@@ -18,7 +24,7 @@ def get_available_convex_decomposition_backend():
 
 
 def export_mesh_fallback(mesh_file):
-    """Create a fallback _approx mesh by copying the original mesh file."""
+    """没有凸分解后端时，直接复制原文件生成 `_approx` 网格。"""
     file_path, file_ext = os.path.splitext(mesh_file)
     output_file = f"{file_path}_approx{file_ext}"
     shutil.copy2(mesh_file, output_file)

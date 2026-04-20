@@ -1,5 +1,10 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
+"""
+DH / MDH 参数工具窗口。
+
+这个模块负责展示 DH / MDH 参数，并生成 FK / IK / Jacobian / 动力学相关代码。
+"""
 
 from PyQt5.QtWidgets import (
     QDialog,
@@ -38,7 +43,7 @@ import re
 
 
 class CppSyntaxHighlighter(QSyntaxHighlighter):
-    """Syntax highlighter for C/C++ code"""
+    """代码预览区使用的 C / C++ 语法高亮器。"""
     
     def __init__(self, parent=None):
         super().__init__(parent)

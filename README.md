@@ -73,6 +73,24 @@
 
 - Python 3.8 及以上
 
+### 推荐安装方式
+
+为了让第一次使用的用户更容易上手，仓库已经提供了一键安装和启动脚本。
+
+#### Linux / macOS
+
+```bash
+bash scripts/setup.sh
+bash scripts/run.sh
+```
+
+#### Windows
+
+直接双击：
+
+- `scripts\setup_windows.bat`
+- `scripts\run_windows.bat`
+
 ### 安装依赖
 
 ```bash
@@ -92,6 +110,11 @@ pip install numpy sympy pyqt5 vtk anytree transformations trimesh
 ```bash
 python main.py
 ```
+
+更推荐先阅读中文快速开始文档：
+
+- [quick_start_zh.md](docs/quick_start_zh.md)
+- [user_manual_zh.md](docs/user_manual_zh.md)
 
 ## Windows 打包
 
@@ -175,9 +198,22 @@ build_windows_installer.bat
 
 更多说明见 `docs/` 目录：
 
+- [quick_start_zh.md](docs/quick_start_zh.md)
+- [user_manual_zh.md](docs/user_manual_zh.md)
+- [code_reading_guide_zh.md](docs/code_reading_guide_zh.md)
 - [MDH_Parameters_Tutorial.md](docs/MDH_Parameters_Tutorial.md)
 - [Analytical_IK_Tutorial.md](docs/Analytical_IK_Tutorial.md)
 - [Windows_Packaging.md](docs/Windows_Packaging.md)
+
+## 推荐给 GitHub 用户的使用顺序
+
+如果你准备把项目上传到 GitHub，建议让新用户按下面顺序使用：
+
+1. 打开 `README.md`
+2. 按操作系统执行安装脚本
+3. 阅读 [quick_start_zh.md](docs/quick_start_zh.md)
+4. 需要更详细说明时阅读 [user_manual_zh.md](docs/user_manual_zh.md)
+5. 再根据需要查看 `docs/` 中的专题文档
 
 ## 当前特性与说明
 

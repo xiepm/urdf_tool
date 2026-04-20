@@ -30,7 +30,15 @@ def generate_python_ik(dh_parameters, convention="mdh", tool_transform=None):
 #   success:  whether the solver converged
 """
 
-    code = f"""import numpy as np
+    code = f'''"""
+自动生成的数值逆运动学示例脚本。
+
+用途：
+- 基于当前 DH 参数计算 FK
+- 使用阻尼最小二乘执行数值 IK
+"""
+
+import numpy as np
 
 CONVENTION = {convention!r}
 DH_PARAMETERS = np.array({dh_json}, dtype=float)
@@ -38,6 +46,7 @@ TOOL_TRANSFORM = np.array({tool_json}, dtype=float)
 
 
 def dh_transform(theta, d, a, alpha, convention=CONVENTION):
+    """根据单节 DH 参数生成局部齐次变换矩阵。"""
     ct, st = np.cos(theta), np.sin(theta)
     ca, sa = np.cos(alpha), np.sin(alpha)
 
@@ -58,6 +67,7 @@ def dh_transform(theta, d, a, alpha, convention=CONVENTION):
 
 
 def forward_kinematics(q):
+    """计算当前关节角下的末端正运动学结果。"""
     T = np.eye(4, dtype=float)
     for i, (theta, d, a, alpha) in enumerate(DH_PARAMETERS):
         T = T @ dh_transform(theta + q[i], d, a, alpha)
@@ -65,6 +75,7 @@ def forward_kinematics(q):
 
 
 def rotation_error(R_target, R_current):
+    """计算两个旋转矩阵之间的小角度旋转误差向量。"""
     R_err = R_target @ R_current.T
     return 0.5 * np.array([
         R_err[2, 1] - R_err[1, 2],
@@ -74,12 +85,14 @@ def rotation_error(R_target, R_current):
 
 
 def pose_error(target_T, current_T):
+    """组合位置误差与旋转误差，形成 IK 迭代用的 6 维误差向量。"""
     pos_err = target_T[:3, 3] - current_T[:3, 3]
     rot_err = rotation_error(target_T[:3, :3], current_T[:3, :3])
     return np.concatenate([pos_err, rot_err])
 
 
 def numerical_jacobian(q, eps=1e-6):
+    """使用数值微分近似求取 IK 所需 Jacobian。"""
     J = np.zeros((6, len(q)), dtype=float)
     T0 = forward_kinematics(q)
     for i in range(len(q)):
@@ -91,6 +104,13 @@ def numerical_jacobian(q, eps=1e-6):
 
 
 def inverse_kinematics(target_T, q0=None, max_iters=200, tol=1e-6, damping=1e-4):
+    """
+    使用阻尼最小二乘法求解数值逆运动学。
+
+    注意：
+    - `q0` 初值会显著影响收敛速度和结果分支；
+    - `damping` 用于改善奇异附近的数值稳定性。
+    """
     q = np.zeros(len(DH_PARAMETERS), dtype=float) if q0 is None else np.array(q0, dtype=float)
 
     for _ in range(max_iters):
@@ -117,7 +137,7 @@ if __name__ == "__main__":
     print("success =", success)
     print("q_sol =", q_sol)
     print("fk(q_sol) =\\n", forward_kinematics(q_sol))
-"""
+'''
 
     return usage, code
 

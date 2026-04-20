@@ -1,5 +1,10 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
+"""
+DH 与 URDF 一致性验证窗口。
+
+主要用于录入 DH 参数、执行对照分析，并把结果展示给用户。
+"""
 
 import os
 
@@ -32,6 +37,7 @@ from strict_dh_urdf_verifier import analyze_strict_dh_urdf_consistency
 
 
 class DHConversionDialog(QDialog):
+    """DH 参数录入、校验与日志展示窗口。"""
     HEADERS = [
         "joint_name",
         "theta_offset",

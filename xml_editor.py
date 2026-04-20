@@ -1,5 +1,10 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
+"""
+URDF 文本编辑器模块。
+
+用于在主程序内部直接修改 URDF XML，并把修改结果回传给主窗口刷新模型。
+"""
 
 import sys
 import os
@@ -27,7 +32,7 @@ from PyQt5.QtGui import QFont, QKeySequence, QTextCharFormat, QColor, QSyntaxHig
 
 
 class XMLHighlighter(QSyntaxHighlighter):
-    """XML syntax highlighter for the editor"""
+    """XML 语法高亮器，帮助用户更清晰地阅读和修改 URDF 文本。"""
     
     # Define states for multi-line constructs
     NORMAL_STATE = 0
@@ -112,7 +117,7 @@ class XMLHighlighter(QSyntaxHighlighter):
 
 
 class XMLEditor(QMainWindow):
-    """XML Editor window for editing URDF files"""
+    """URDF / XML 编辑窗口。"""
     
     def __init__(self, file_path=None, update_callback=None):
         super().__init__()

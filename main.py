@@ -1,5 +1,11 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
+"""
+urdf_tool 主程序入口。
+
+这个文件负责把 URDF 解析、VTK 可视化、关节控制、轨迹播放和位姿显示
+整合到同一个桌面窗口中，是整个项目最核心的调度文件。
+"""
 
 import sys
 import copy
@@ -54,7 +60,7 @@ from simplify_mesh import create_detailed_approximation
 
 
 class DragDropVTKWidget(QVTKRenderWindowInteractor):
-    """Custom VTK widget that supports drag-and-drop of URDF files"""
+    """支持把 `.urdf` 文件直接拖进三维视图的 VTK 控件。"""
     
     def __init__(self, parent=None):
         super().__init__()
@@ -89,7 +95,24 @@ class DragDropVTKWidget(QVTKRenderWindowInteractor):
 
 
 class URDFViewer(QMainWindow):
-    """Main application window for URDF viewer"""
+    """
+    主窗口类，负责协调界面、解析器、三维视图和各种工具对话框。
+
+    职责：
+    - 构建和维护主界面
+    - 响应用户操作并调用解析器刷新模型
+    - 管理链选择、关节姿态、轨迹播放和叠加显示
+
+    核心成员：
+    - `current_urdf_file`：当前加载的 URDF 文件路径
+    - `selected_chain`：当前选中的运动链
+    - `joint_values`：当前关节角数组（内部统一使用弧度）
+    - `models / models_collision`：当前 visual / collision VTK 模型
+
+    使用方式：
+    - 由 `main()` 创建
+    - 用户主要通过按钮、滑条和下拉框与该窗口交互
+    """
 
     def __init__(self):
         super().__init__()
@@ -112,6 +135,7 @@ class URDFViewer(QMainWindow):
         self.revolute_joints = []  # List to store revolute joints
         self.joint_value_labels = []  # List to store joint value labels
         self.display_in_degrees = False  # False: rad, True: deg
+        self.orientation_display_mode = "rpy"
         self.dh_tools_window = None
         self.dh_conversion_window = None
         self.trajectory_timer = QTimer(self)
@@ -126,7 +150,7 @@ class URDFViewer(QMainWindow):
         
 
     def init_ui(self):
-        """Initialize the user interface"""
+        """初始化主界面，搭建左侧功能区、中间三维视图和右侧姿态控制区。"""
         self._ui_ready = False
         self.setWindowTitle("urdf_tool")
         self.apply_app_style()
@@ -400,6 +424,14 @@ class URDFViewer(QMainWindow):
         viewport_title_box.addWidget(self.viewport_subtitle)
         viewport_header_layout.addLayout(viewport_title_box)
         viewport_header_layout.addStretch()
+        viewport_right_box = QVBoxLayout()
+        viewport_right_box.setContentsMargins(0, 0, 0, 0)
+        viewport_right_box.setSpacing(8)
+        viewport_right_box.setAlignment(Qt.AlignTop | Qt.AlignRight)
+        viewport_toggle_row = QHBoxLayout()
+        viewport_toggle_row.setContentsMargins(0, 0, 0, 0)
+        viewport_toggle_row.setSpacing(8)
+        viewport_toggle_row.setAlignment(Qt.AlignRight)
         self.btn_view_link_frames = QPushButton("Links")
         self.btn_view_link_frames.setObjectName("ViewportToggle")
         self.btn_view_link_frames.setCheckable(True)
@@ -428,12 +460,11 @@ class URDFViewer(QMainWindow):
         self.btn_view_joint_axes.clicked.connect(
             lambda checked: self.cb_joint_axes.setChecked(checked)
         )
-        viewport_header_layout.addWidget(self.btn_view_link_frames)
-        viewport_header_layout.addWidget(self.btn_view_dh_frames)
-        viewport_header_layout.addWidget(self.btn_view_joint_axes)
-        viewport_header_layout.addWidget(self.btn_view_collision)
+        viewport_toggle_row.addWidget(self.btn_view_link_frames)
+        viewport_toggle_row.addWidget(self.btn_view_dh_frames)
+        viewport_toggle_row.addWidget(self.btn_view_joint_axes)
+        viewport_toggle_row.addWidget(self.btn_view_collision)
         center_layout.addWidget(viewport_header)
-        center_layout.addWidget(self.vtk_widget, 1)
 
         # Create a scroll area for joint controls
         joint_scroll_area = QScrollArea()
@@ -517,6 +548,88 @@ class URDFViewer(QMainWindow):
         trajectory_group_layout.addWidget(self.trajectory_slider)
         self.trajectory_frame_label = QLabel("Frame: 0 / 0")
         trajectory_group_layout.addWidget(self.trajectory_frame_label)
+
+        self.tcp_pose_group = QGroupBox("TCP Pose")
+        tcp_pose_layout = QVBoxLayout(self.tcp_pose_group)
+        tcp_pose_layout.setContentsMargins(12, 10, 12, 12)
+        tcp_pose_layout.setSpacing(10)
+        self.tcp_pose_hint = QLabel("Real-time pose of the selected chain end-effector relative to the base")
+        self.tcp_pose_hint.setObjectName("SectionSubtitle")
+        self.tcp_pose_hint.setWordWrap(True)
+        self.tcp_pose_hint.hide()
+        tcp_mode_row = QHBoxLayout()
+        tcp_mode_row.setContentsMargins(0, 0, 0, 0)
+        tcp_mode_row.setSpacing(8)
+        self.tcp_orientation_mode_label = QLabel("Orientation")
+        self.tcp_orientation_mode_combo = QComboBox()
+        self.tcp_orientation_mode_combo.addItem("RPY", "rpy")
+        self.tcp_orientation_mode_combo.addItem("Quaternion", "quaternion")
+        self.tcp_orientation_mode_combo.addItem("Axis-Angle", "axis_angle")
+        self.tcp_orientation_mode_combo.setCurrentIndex(0)
+        self.tcp_orientation_mode_combo.currentIndexChanged.connect(self.on_orientation_mode_changed)
+        tcp_mode_row.addWidget(self.tcp_orientation_mode_label)
+        tcp_mode_row.addWidget(self.tcp_orientation_mode_combo, 1)
+        tcp_pose_layout.addLayout(tcp_mode_row)
+        tcp_grid = QGridLayout()
+        tcp_grid.setHorizontalSpacing(10)
+        tcp_grid.setVerticalSpacing(8)
+        self.pose_value_edits = {}
+        self.pose_unit_labels = {}
+        self.pose_field_labels = {}
+        self.pose_field_containers = {}
+        self.pose_field_placeholders = {}
+        pose_fields = (
+            ("X", "mm", 0, 0),
+            ("O1", "deg", 0, 3),
+            ("Y", "mm", 1, 0),
+            ("O2", "deg", 1, 3),
+            ("Z", "mm", 2, 0),
+            ("O3", "deg", 2, 3),
+            ("O4", "", 3, 3),
+        )
+        for field_name, unit_text, row, column in pose_fields:
+            field_label = QLabel(field_name)
+            field_label.setObjectName("PoseFieldLabel")
+            field_label.setAlignment(Qt.AlignCenter)
+            value_edit = QLineEdit("0.000")
+            value_edit.setReadOnly(True)
+            value_edit.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            value_edit.setMinimumWidth(92)
+            value_edit.setObjectName("PoseValue")
+            unit_label = QLabel(unit_text)
+            unit_label.setObjectName("PoseUnitLabel")
+            container = QWidget()
+            container_layout = QHBoxLayout(container)
+            container_layout.setContentsMargins(0, 0, 0, 0)
+            container_layout.setSpacing(10)
+            container_layout.addWidget(field_label)
+            container_layout.addWidget(value_edit)
+            container_layout.addWidget(unit_label)
+            container.setObjectName("PoseFieldContainer")
+            if column == 0 and row == 3:
+                placeholder = QWidget()
+                placeholder.setFixedHeight(1)
+                tcp_grid.addWidget(placeholder, row, column, 1, 3)
+                self.pose_field_placeholders[field_name] = placeholder
+                container.hide()
+                self.pose_field_containers[field_name] = container
+                self.pose_field_labels[field_name] = field_label
+                self.pose_value_edits[field_name] = value_edit
+                self.pose_unit_labels[field_name] = unit_label
+                continue
+            tcp_grid.addWidget(container, row, column, 1, 3)
+            self.pose_field_containers[field_name] = container
+            self.pose_field_labels[field_name] = field_label
+            self.pose_value_edits[field_name] = value_edit
+            self.pose_unit_labels[field_name] = unit_label
+        tcp_pose_layout.addLayout(tcp_grid)
+        self.tcp_pose_group.setMaximumWidth(360)
+        self.tcp_pose_group.setMinimumWidth(360)
+        viewport_right_box.addLayout(viewport_toggle_row)
+        viewport_right_box.addWidget(self.tcp_pose_group, 0, Qt.AlignRight)
+        viewport_header_layout.addLayout(viewport_right_box)
+        center_layout.addWidget(self.vtk_widget, 1)
+        self.update_pose_unit_labels()
 
         right_scroll_layout.addWidget(self.trajectory_group)
         right_scroll_layout.addWidget(self.joint_group, 1)
@@ -699,6 +812,23 @@ class URDFViewer(QMainWindow):
         trajectory_group = self._qt_alive("trajectory_group")
         if trajectory_group is not None:
             trajectory_group.setTitle(self.tr_text("Trajectory", "轨迹播放"))
+        tcp_pose_group = self._qt_alive("tcp_pose_group")
+        if tcp_pose_group is not None:
+            tcp_pose_group.setTitle(self.tr_text("TCP Pose", "末端位姿"))
+        tcp_orientation_mode_label = self._qt_alive("tcp_orientation_mode_label")
+        if tcp_orientation_mode_label is not None:
+            tcp_orientation_mode_label.setText(self.tr_text("Orientation", "姿态"))
+        tcp_orientation_mode_combo = self._qt_alive("tcp_orientation_mode_combo")
+        if tcp_orientation_mode_combo is not None:
+            tcp_orientation_mode_combo.setItemText(0, "RPY")
+            tcp_orientation_mode_combo.setItemText(1, self.tr_text("Quaternion", "四元数"))
+            tcp_orientation_mode_combo.setItemText(2, self.tr_text("Axis-Angle", "轴角"))
+        tcp_pose_hint = self._qt_alive("tcp_pose_hint")
+        if tcp_pose_hint is not None:
+            tcp_pose_hint.setText(self.tr_text(
+                "Real-time pose of the selected chain end-effector relative to the base",
+                "实时显示当前选中链末端相对基座的位姿",
+            ))
         trajectory_status = self._qt_alive("trajectory_status")
         if trajectory_status is not None and not self.trajectory_frames:
             trajectory_status.setText(self.tr_text("No trajectory loaded", "尚未加载轨迹"))
@@ -806,6 +936,28 @@ class URDFViewer(QMainWindow):
                 font-weight: 700;
                 color: #24415f;
                 padding-bottom: 2px;
+            }
+            QLabel#PoseFieldLabel {
+                background: #eef4fb;
+                border: 1px solid #cfdbe8;
+                border-radius: 8px;
+                color: #24415f;
+                font-weight: 700;
+                min-width: 32px;
+                min-height: 30px;
+                padding: 4px 6px;
+            }
+            QLineEdit#PoseValue {
+                background: #fdfefe;
+                border: 1px solid #cfdbe8;
+                border-radius: 8px;
+                padding: 5px 8px;
+                min-height: 30px;
+                color: #1f2a37;
+            }
+            QLabel#PoseUnitLabel {
+                color: #60758d;
+                min-width: 26px;
             }
             QPushButton {
                 background: #ffffff;
@@ -939,7 +1091,27 @@ class URDFViewer(QMainWindow):
         self.renderer.AddActor(axes)
 
     def load_urdf_file(self, filename):
-        """Load a URDF file and visualize the robot"""
+        """
+        功能：
+            加载一个 URDF 文件，并创建整套主界面可视化对象。
+
+        参数：
+            filename (str): 用户选择的 URDF 文件路径。
+
+        返回值：
+            无。
+
+        处理流程：
+            1. 清理旧模型和旧状态
+            2. 调用 `URDFParser` 解析 URDF
+            3. 提取 visual / collision / chain / joint 数据
+            4. 创建三维模型和关节滑条
+            5. 初始化链选择和末端位姿显示
+
+        注意事项：
+            - 该函数是主程序最核心的加载入口
+            - 如果 URDF 或 mesh 路径异常，会弹出错误框而不是静默失败
+        """
         if filename and os.path.exists(filename):
             # Clear previous models
             self.clear_models()
@@ -1025,6 +1197,7 @@ class URDFViewer(QMainWindow):
                 
                 # Store the current URDF file path only after successful loading
                 self.current_urdf_file = filename
+                self.update_end_effector_pose_display()
                 
                 # Update the current file label
                 self.update_current_file_label()
@@ -1123,6 +1296,7 @@ class URDFViewer(QMainWindow):
         # Reset selected chain and current URDF file
         self.selected_chain = None
         self.current_urdf_file = None
+        self.set_pose_display_values()
         
         # Update current file label
         self.update_current_file_label()
@@ -1165,6 +1339,8 @@ class URDFViewer(QMainWindow):
             # Update MDH frames if they are currently visible
             if self.cb_mdh_frames.isChecked() and self.current_urdf_file:
                 self.create_mdh_frames(self.selected_chain)
+
+            self.update_end_effector_pose_display()
             
             # Update the rendering
             self.vtk_widget.GetRenderWindow().Render()
@@ -1892,6 +2068,231 @@ class URDFViewer(QMainWindow):
         if hasattr(self, "trajectory_frame_label"):
             self.trajectory_frame_label.setText(self.tr_text("Frame: 0 / 0", "帧：0 / 0"))
 
+    def rotation_to_rpy(self, rotation_matrix):
+        """
+        功能：
+            把旋转矩阵转换成 ZYX 顺序的 RPY 角。
+
+        参数：
+            rotation_matrix (np.ndarray): 3x3 旋转矩阵。
+
+        返回值：
+            np.ndarray: 长度为 3 的 `[roll, pitch, yaw]`，单位为弧度。
+
+        处理流程：
+            1. 先根据矩阵第一列估计是否接近奇异位姿
+            2. 非奇异时按常规 ZYX 欧拉角反解
+            3. 奇异时固定 roll=0，优先选择更稳定的显示解
+
+        注意事项：
+            - 欧拉角不是唯一解
+            - 本函数的目标是“稳定显示”，不是构造唯一物理真值
+        """
+        sy = math.sqrt(rotation_matrix[0, 0] ** 2 + rotation_matrix[1, 0] ** 2)
+        singular = sy < 1e-4
+        if not singular:
+            roll = math.atan2(rotation_matrix[2, 1], rotation_matrix[2, 2])
+            pitch = math.atan2(-rotation_matrix[2, 0], sy)
+            yaw = math.atan2(rotation_matrix[1, 0], rotation_matrix[0, 0])
+        else:
+            pitch = math.atan2(-rotation_matrix[2, 0], sy)
+            # At gimbal lock the decomposition is non-unique. Prefer a canonical
+            # display with roll fixed to zero so the shown RX/RY/RZ stay stable.
+            roll = 0.0
+            yaw = math.atan2(-rotation_matrix[0, 1], rotation_matrix[1, 1])
+        return np.array([roll, pitch, yaw], dtype=float)
+
+    def set_pose_display_values(self, values=None):
+        """刷新右上角 `TCP Pose` 卡片里的所有文本值。"""
+        defaults = {
+            "X": "0.000",
+            "Y": "0.000",
+            "Z": "0.000",
+            "O1": "0.000",
+            "O2": "0.000",
+            "O3": "0.000",
+            "O4": "0.000",
+        }
+        if values:
+            defaults.update(values)
+        for field_name, text in defaults.items():
+            if field_name in self.pose_value_edits:
+                self.pose_value_edits[field_name].setText(text)
+
+    def format_angular_value(self, angle_radians, include_unit=False, precision=2):
+        """统一格式化角度，并把结果约束到较稳定的显示范围内。"""
+        if self.display_in_degrees:
+            value = ((angle_radians * 180.0 / math.pi) + 180.0) % 360.0 - 180.0
+            if value >= 180.0 - 0.5 * (10 ** (-precision)):
+                value = -180.0
+            return f"{value:.{precision}f} deg" if include_unit else f"{value:.{precision}f}"
+        value = (angle_radians + math.pi) % (2.0 * math.pi) - math.pi
+        if value >= math.pi - 0.5 * (10 ** (-precision)):
+            value = -math.pi
+        return f"{value:.{precision}f} rad" if include_unit else f"{value:.{precision}f}"
+
+    def update_pose_unit_labels(self):
+        """根据姿态显示模式刷新右上角标签和单位。"""
+        angular_unit = "deg" if self.display_in_degrees else "rad"
+        labels = {
+            "rpy": {"O1": "RX", "O2": "RY", "O3": "RZ", "O4": ""},
+            "quaternion": {"O1": "QX", "O2": "QY", "O3": "QZ", "O4": "QW"},
+            "axis_angle": {"O1": "AX", "O2": "AY", "O3": "AZ", "O4": "ANG"},
+        }
+        units = {
+            "rpy": {"O1": angular_unit, "O2": angular_unit, "O3": angular_unit, "O4": ""},
+            "quaternion": {"O1": "", "O2": "", "O3": "", "O4": ""},
+            "axis_angle": {"O1": "", "O2": "", "O3": "", "O4": angular_unit},
+        }
+        current_labels = labels.get(self.orientation_display_mode, labels["rpy"])
+        current_units = units.get(self.orientation_display_mode, units["rpy"])
+        visible_orientation_fields = {"O1", "O2", "O3"} if self.orientation_display_mode == "rpy" else {"O1", "O2", "O3", "O4"}
+        for field_name, label_widget in self.pose_field_labels.items():
+            if field_name in ("X", "Y", "Z"):
+                label_widget.setText(field_name)
+                self.pose_unit_labels[field_name].setText("mm")
+                self.pose_field_containers[field_name].setVisible(True)
+            else:
+                label_widget.setText(current_labels.get(field_name, ""))
+                self.pose_unit_labels[field_name].setText(current_units.get(field_name, ""))
+                self.pose_field_containers[field_name].setVisible(field_name in visible_orientation_fields)
+
+    def get_selected_chain_joint_values(self):
+        if not self.selected_chain:
+            return np.zeros(0, dtype=float)
+        joint_values_by_name = {
+            joint["name"]: self.joint_values[i]
+            for i, joint in enumerate(self.revolute_joints)
+            if i < len(self.joint_values)
+        }
+        chain_values = []
+        for joint_name, joint_type in zip(
+            self.selected_chain["joint_names"],
+            self.selected_chain["joint_types"],
+        ):
+            if joint_type == "revolute":
+                chain_values.append(joint_values_by_name.get(joint_name, 0.0))
+        return np.asarray(chain_values, dtype=float)
+
+    def rotation_to_quaternion(self, rotation_matrix):
+        """把旋转矩阵转换为 `[qx, qy, qz, qw]` 顺序的四元数。"""
+        trace = np.trace(rotation_matrix)
+        if trace > 0.0:
+            s = math.sqrt(trace + 1.0) * 2.0
+            qw = 0.25 * s
+            qx = (rotation_matrix[2, 1] - rotation_matrix[1, 2]) / s
+            qy = (rotation_matrix[0, 2] - rotation_matrix[2, 0]) / s
+            qz = (rotation_matrix[1, 0] - rotation_matrix[0, 1]) / s
+        else:
+            diag = np.diag(rotation_matrix)
+            idx = int(np.argmax(diag))
+            if idx == 0:
+                s = math.sqrt(1.0 + rotation_matrix[0, 0] - rotation_matrix[1, 1] - rotation_matrix[2, 2]) * 2.0
+                qw = (rotation_matrix[2, 1] - rotation_matrix[1, 2]) / s
+                qx = 0.25 * s
+                qy = (rotation_matrix[0, 1] + rotation_matrix[1, 0]) / s
+                qz = (rotation_matrix[0, 2] + rotation_matrix[2, 0]) / s
+            elif idx == 1:
+                s = math.sqrt(1.0 + rotation_matrix[1, 1] - rotation_matrix[0, 0] - rotation_matrix[2, 2]) * 2.0
+                qw = (rotation_matrix[0, 2] - rotation_matrix[2, 0]) / s
+                qx = (rotation_matrix[0, 1] + rotation_matrix[1, 0]) / s
+                qy = 0.25 * s
+                qz = (rotation_matrix[1, 2] + rotation_matrix[2, 1]) / s
+            else:
+                s = math.sqrt(1.0 + rotation_matrix[2, 2] - rotation_matrix[0, 0] - rotation_matrix[1, 1]) * 2.0
+                qw = (rotation_matrix[1, 0] - rotation_matrix[0, 1]) / s
+                qx = (rotation_matrix[0, 2] + rotation_matrix[2, 0]) / s
+                qy = (rotation_matrix[1, 2] + rotation_matrix[2, 1]) / s
+                qz = 0.25 * s
+        quat = np.array([qx, qy, qz, qw], dtype=float)
+        norm = np.linalg.norm(quat)
+        if norm > 0.0:
+            quat = quat / norm
+        return quat
+
+    def rotation_to_axis_angle(self, rotation_matrix):
+        """把旋转矩阵转换为轴角表示 `(axis, angle)`。"""
+        quat = self.rotation_to_quaternion(rotation_matrix)
+        qx, qy, qz, qw = quat
+        qw = max(-1.0, min(1.0, qw))
+        angle = 2.0 * math.acos(qw)
+        sin_half = math.sqrt(max(0.0, 1.0 - qw * qw))
+        if sin_half < 1e-8:
+            axis = np.array([1.0, 0.0, 0.0], dtype=float)
+            angle = 0.0
+        else:
+            axis = np.array([qx, qy, qz], dtype=float) / sin_half
+        return axis, angle
+
+    def get_orientation_display_values(self, rotation_matrix):
+        """根据当前姿态显示模式，生成姿态区文本。"""
+        if self.orientation_display_mode == "quaternion":
+            qx, qy, qz, qw = self.rotation_to_quaternion(rotation_matrix)
+            return {
+                "O1": f"{qx:.4f}",
+                "O2": f"{qy:.4f}",
+                "O3": f"{qz:.4f}",
+                "O4": f"{qw:.4f}",
+            }
+        if self.orientation_display_mode == "axis_angle":
+            axis, angle = self.rotation_to_axis_angle(rotation_matrix)
+            return {
+                "O1": f"{axis[0]:.4f}",
+                "O2": f"{axis[1]:.4f}",
+                "O3": f"{axis[2]:.4f}",
+                "O4": self.format_angular_value(angle, precision=3),
+            }
+        orientation_rpy = self.rotation_to_rpy(rotation_matrix)
+        return {
+            "O1": self.format_angular_value(orientation_rpy[0], precision=3),
+            "O2": self.format_angular_value(orientation_rpy[1], precision=3),
+            "O3": self.format_angular_value(orientation_rpy[2], precision=3),
+            "O4": "0.000",
+        }
+
+    def update_end_effector_pose_display(self):
+        """
+        功能：
+            计算并刷新当前链末端相对基座的位姿显示。
+
+        参数：
+            无。
+
+        返回值：
+            无。
+
+        处理流程：
+            1. 根据当前 URDF 和当前链提取链上关节数据
+            2. 根据当前关节角执行链式正运动学
+            3. 从齐次变换矩阵中提取位置和姿态
+            4. 按当前显示模式格式化到右上角 `TCP Pose`
+
+        注意事项：
+            - 位置显示当前统一使用 `mm`
+            - 姿态显示支持 `RPY / Quaternion / Axis-Angle`
+            - 若链或模型未加载，则会回退到默认显示值
+        """
+        if not self.current_urdf_file or not self.selected_chain:
+            self.set_pose_display_values()
+            return
+
+        try:
+            parser = URDFParser(self.current_urdf_file)
+            chain_joint_data = parser.get_chain_joint_data(self.selected_chain)
+            q = self.get_selected_chain_joint_values()
+            tcp_transform = self.forward_kinematics_chain(chain_joint_data, q)
+            position_mm = tcp_transform[:3, 3] * 1000.0
+            self.set_pose_display_values(
+                {
+                    "X": f"{position_mm[0]:.3f}",
+                    "Y": f"{position_mm[1]:.3f}",
+                    "Z": f"{position_mm[2]:.3f}",
+                    **self.get_orientation_display_values(tcp_transform[:3, :3]),
+                }
+            )
+        except Exception:
+            self.set_pose_display_values()
+
     def apply_joint_values(self, values):
         values = np.asarray(values, dtype=float)
         if len(values) != len(self.revolute_joints):
@@ -2024,7 +2425,26 @@ class URDFViewer(QMainWindow):
         return transparency
 
     def create_joint_sliders(self):
-        """Create sliders for controlling joint angles"""
+        """
+        功能：
+            根据当前 URDF 中的转动关节，动态创建右侧关节滑条。
+
+        参数：
+            无。
+
+        返回值：
+            无。
+
+        处理流程：
+            1. 清理旧滑条
+            2. 初始化关节角数组
+            3. 为每个转动关节创建一张滑条卡片
+            4. 绑定滑条值变化与模型刷新逻辑
+
+        注意事项：
+            - 滑条内部值始终按弧度编码
+            - 文本显示是否转成角度由全局单位选项控制
+        """
         # Clear existing sliders
         self.clear_joint_sliders()
         
@@ -2116,12 +2536,19 @@ class URDFViewer(QMainWindow):
         """Handle units toggle between radians and degrees for display."""
         self.display_in_degrees = (text == "deg")
         self.update_all_joint_value_labels()
+        self.update_pose_unit_labels()
+        self.update_end_effector_pose_display()
+
+    def on_orientation_mode_changed(self, *_args):
+        combo = self._qt_alive("tcp_orientation_mode_combo")
+        if combo is not None:
+            self.orientation_display_mode = combo.currentData()
+        self.update_pose_unit_labels()
+        self.update_end_effector_pose_display()
 
     def format_angle(self, angle_radians):
         """Format angle for display according to current unit setting."""
-        if self.display_in_degrees:
-            return f"{angle_radians * 180.0 / math.pi:.2f}°"
-        return f"{angle_radians:.2f} rad"
+        return self.format_angular_value(angle_radians, include_unit=True, precision=2)
 
     def update_all_joint_value_labels(self):
         """Refresh all joint labels to current unit."""
@@ -2155,7 +2582,27 @@ class URDFViewer(QMainWindow):
         self.update_model_with_joint_angles()
     
     def update_model_with_joint_angles(self):
-        """Update the model visualization with current joint angles"""
+        """
+        功能：
+            根据当前关节角刷新三维模型、叠加显示和末端位姿。
+
+        参数：
+            无。
+
+        返回值：
+            无。
+
+        处理流程：
+            1. 用当前关节角重新请求解析器输出机器人快照
+            2. 更新 visual 与 collision 模型的变换
+            3. 更新坐标轴、文本标注和叠加层
+            4. 更新末端位姿显示
+            5. 触发 VTK 渲染
+
+        注意事项：
+            - 这是关节滑条、轨迹播放、批量输入姿态等功能的公共刷新入口
+            - 如果这里的映射顺序出错，模型显示和末端位姿都会一起出错
+        """
         if not self.current_urdf_file:
             return
         
@@ -2228,6 +2675,8 @@ class URDFViewer(QMainWindow):
                 joint_axes=joint_axes,
                 joint_types=joint_types,
             )
+
+        self.update_end_effector_pose_display()
         
         # Update the rendering
         self.vtk_widget.GetRenderWindow().Render()
@@ -2332,6 +2781,7 @@ class URDFViewer(QMainWindow):
             # Store the temporary file path as the current URDF file
             # This allows further editing and updates
             self.current_urdf_file = temp_path
+            self.update_end_effector_pose_display()
             
             # Update current file label
             self.update_current_file_label()
@@ -2399,7 +2849,7 @@ class URDFViewer(QMainWindow):
 
 
 def main():
-    """Main function to run the application"""
+    """程序入口：创建 Qt 应用并显示主窗口。"""
     app = QApplication(sys.argv)
     viewer = URDFViewer()
     viewer.show()

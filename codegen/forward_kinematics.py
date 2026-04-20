@@ -141,7 +141,15 @@ def generate_python_fk(dh_parameters, convention="mdh", tool_transform=None):
 # Call forward_kinematics(q) with joint angles in radians to get the 4x4 end-effector transform.
 """
 
-    code = f"""import numpy as np
+    code = f'''"""
+自动生成的正运动学示例脚本。
+
+用途：
+- 根据当前 DH 参数计算末端位姿
+- 便于用户单独保存为 Python 文件进行验证或二次开发
+"""
+
+import numpy as np
 
 CONVENTION = {convention!r}
 DH_PARAMETERS = np.array({dh_json}, dtype=float)
@@ -149,6 +157,21 @@ TOOL_TRANSFORM = np.array({tool_json}, dtype=float)
 
 
 def dh_transform(theta, d, a, alpha, convention=CONVENTION):
+    """
+    功能：
+        根据单节 DH 参数生成局部齐次变换矩阵。
+
+    参数：
+        theta, d, a, alpha: 单节 DH 参数。
+        convention (str): 'standard' 或 'mdh'。
+
+    返回值：
+        np.ndarray: 4x4 局部齐次变换矩阵。
+
+    注意事项：
+        - 这里只负责单节，不负责整条链累乘。
+        - 输入角度统一使用弧度。
+    """
     ct, st = np.cos(theta), np.sin(theta)
     ca, sa = np.cos(alpha), np.sin(alpha)
 
@@ -169,6 +192,21 @@ def dh_transform(theta, d, a, alpha, convention=CONVENTION):
 
 
 def forward_kinematics(q):
+    """
+    功能：
+        计算整条链的末端正运动学结果。
+
+    参数：
+        q (array-like): 关节角数组，顺序与 DH_PARAMETERS 一致。
+
+    返回值：
+        np.ndarray: 4x4 末端齐次变换矩阵。
+
+    处理流程：
+        1. 从单位矩阵开始；
+        2. 对每节 DH 参数依次累乘；
+        3. 最后叠加 TOOL_TRANSFORM。
+    """
     q = np.asarray(q, dtype=float)
     T = np.eye(4, dtype=float)
     for i, (theta, d, a, alpha) in enumerate(DH_PARAMETERS):
@@ -179,7 +217,7 @@ def forward_kinematics(q):
 if __name__ == "__main__":
     q = np.zeros(len(DH_PARAMETERS), dtype=float)
     print(forward_kinematics(q))
-"""
+'''
 
     return usage, code
 

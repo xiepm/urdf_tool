@@ -1,3 +1,13 @@
+"""
+URDF 解析与运动学辅助模块。
+
+这个模块不直接创建 GUI，而是专注于：
+
+- 读取 URDF 中的 link / joint / mesh 信息
+- 构建树结构并识别运动链
+- 为主界面和 DH 工具提供几何与运动学基础数据
+"""
+
 import numpy as np
 import math
 import os
@@ -7,7 +17,23 @@ import transformations as tf
 
 
 class URDFParser:
-    """Class to parse URDF files and extract link and joint information"""
+    """
+    URDF 解析器，负责把 XML 文件转换为界面和算法层都能直接使用的数据。
+
+    职责：
+    - 解析 link / joint / mesh / material / origin 信息
+    - 构建机器人树结构和根到叶子的运动链
+    - 生成主窗口、DH 工具和代码生成所需的数据
+
+    核心成员：
+    - `links`：按 link 名称索引的可视与碰撞信息
+    - `joints`：按 URDF 顺序保存的关节信息
+    - `roots`：树结构根节点列表
+
+    使用方式：
+    - 由主窗口在加载 URDF 或刷新姿态时创建
+    - 也会被 DH / MDH 分析窗口复用
+    """
 
     def __init__(self, urdf_file):
         self.urdf_file = urdf_file
@@ -17,7 +43,7 @@ class URDFParser:
         self.parse_urdf()
 
     def parse_urdf(self):
-        """Parse the URDF file to extract links and joints"""
+        """解析 URDF 文件，提取 link、joint、visual 和 collision 信息。"""
         from xml.etree import ElementTree as ET
 
         urdf_data = open(self.urdf_file, "r").read()
@@ -112,7 +138,7 @@ class URDFParser:
         return list(map(float, axis_element.get("xyz", "0 0 1").split()))
 
     def compute_transformation(self, rpy, xyz):
-        """Compute 4x4 transformation matrix from RPY and XYZ"""
+        """根据 `rpy + xyz` 计算 4x4 齐次变换矩阵。"""
         roll, pitch, yaw = rpy
 
         # Rotation matrices
@@ -151,7 +177,26 @@ class URDFParser:
         return T
 
     def forward_kinematics(self, qs=None):
-        """Compute the transformations for all links based on the tree structure"""
+        """
+        功能：
+            基于树结构和关节角计算所有 link / joint 的位姿。
+
+        参数：
+            qs (list | np.ndarray | None): 转动关节角数组，单位为弧度。
+
+        返回值：
+            dict: 以 link / joint 名为键、以 4x4 齐次变换矩阵为值的字典。
+
+        处理流程：
+            1. 找出所有树和所有链
+            2. 从每棵树的根开始逐段传播变换
+            3. 对 revolute 关节叠加轴向旋转
+            4. 保存 joint 与 link 的世界位姿
+
+        注意事项：
+            - `qs` 的顺序必须与转动关节出现顺序一致
+            - 当前主要面向开链结构，复杂闭链未特别处理
+        """
         
         # Identify all chains in the URDF
         chains, trees = self.identify_chains()
@@ -242,7 +287,26 @@ class URDFParser:
         return transformations
 
     def get_robot_info(self, qs=None):
-        """Get information about the robot links and their transformations"""
+        """
+        功能：
+            返回主界面可直接消费的机器人可视化与关节信息快照。
+
+        参数：
+            qs (list | np.ndarray | None): 当前关节角，单位为弧度。
+
+        返回值：
+            tuple: 包含 link 名、mesh 路径、变换矩阵、颜色、joint 信息等。
+
+        处理流程：
+            1. 先执行整机正运动学
+            2. 把每个 link 的 visual / collision 变换组合出来
+            3. 额外整理 joint 坐标系、joint axis、父子 link 关系
+            4. 打包为主界面渲染和交互直接可用的数据结构
+
+        注意事项：
+            - 主界面模型刷新强依赖这个函数的返回顺序
+            - visual origin 与 collision origin 都会叠加到 link 变换上
+        """
         transformations = self.forward_kinematics(qs)
 
         link_names = []
@@ -464,8 +528,25 @@ class URDFParser:
     
     def get_chain_info(self):
         """
-        Get detailed information about all kinematic chains.
-        Returns a list of dictionaries, each containing information about a chain.
+        功能：
+            返回所有运动链的详细信息。
+
+        参数：
+            无。
+
+        返回值：
+            tuple:
+            - list: 每条链的详细描述字典
+            - list: 树根节点列表
+
+        处理流程：
+            1. 识别所有根到叶子的链
+            2. 统计每条链上的 link、joint、joint axis 和 joint type
+            3. 补充链上各个 link 的当前变换
+
+        注意事项：
+            - 主界面左侧“链”下拉框的数据直接来自这里
+            - DH / MDH 工具也依赖这里的链结构定义
         """
         chains, trees = self.identify_chains()
         chain_info_list = []
@@ -554,7 +635,7 @@ class URDFParser:
         return joint_positions, joint_vectors, joint_xs, joint_types
 
     def get_chain_joint_data(self, chain):
-        """Return ordered joint metadata for a chain."""
+        """按链上的顺序返回关节元数据，供 FK / IK / 位姿显示直接使用。"""
         joint_map = {joint["name"]: joint for joint in self.joints}
         joint_data = []
         for joint_name in chain["joint_names"]:

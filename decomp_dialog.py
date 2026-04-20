@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
+"""碰撞网格近似参数设置对话框。"""
 
 from PyQt5.QtWidgets import (
     QDialog,
@@ -17,7 +18,7 @@ from PyQt5.QtCore import Qt
 from simplify_mesh import create_detailed_approximation, get_available_convex_decomposition_backend
 
 class DecompDialog(QDialog):
-    """Dialog for configuring mesh decomposition parameters"""
+    """用于设置 collision mesh 近似参数的对话框。"""
     
     def __init__(self, parent=None, collision_mesh_files=None):
         super().__init__(parent)
