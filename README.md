@@ -2,12 +2,14 @@
 
 `urdf_tool` 是一个面向机器人 URDF 模型的可视化与分析工具，适合机械臂建模、运动学分析、DH/MDH 坐标系查看、URDF 编辑以及动力学回归代码生成等场景。
 
+是基于开源项目URDFLY进行改造的，感谢URDFLY的项目人员
+
 <p align="center">
-  <img src="assets/gx7.png" width="80%" />
+  <img src="assets/zongti.png" width="80%" />
 </p>
 
 <p align="center">
-  <img src="assets/poppy.png" width="80%" />
+  <img src="assets/zongti2.png" width="80%" />
 </p>
 
 ## 项目简介
@@ -33,7 +35,7 @@
 - 支持 DH / MDH 坐标系在图形界面中叠加显示
 - 支持通过关节滑条动态调整机器人姿态
 
-![URDF Visualization](assets/gx7_collision.png)
+![URDF Visualization](assets/keshihua.png)
 
 ### 2. DH / MDH 参数工具
 
@@ -46,9 +48,9 @@
   - 动力学基回归
 - 支持 `Python` / `C++` 两种输出格式切换
 
-![DH Parameters](assets/gx7-mdh.png)
+![DH Parameters](assets/zuobiao.png)
 
-![FK Example](assets/gx7-mdh-fk.png)
+![FK Example](assets/zuobiao2.png)
 
 ### 3. URDF 编辑器
 
@@ -57,7 +59,7 @@
 - 支持自动填充 `pi`、`pi/2`、`pi/4`
 - 支持修改后回写并刷新可视化结果
 
-![URDF Editor](assets/urdf-editor.png)
+![URDF Editor](assets/bianji.png)
 
 ### 4. 碰撞网格近似
 
@@ -65,7 +67,7 @@
 - 可用于碰撞检测、仿真或后续动力学相关流程
 - 当前环境下在缺少凸分解后端时，也支持 fallback 模式生成 `_approx` 文件
 
-![Collision Approx](assets/convex_decomp.png)
+![Collision Approx](assets/pengzhuang.png)
 
 ## 安装
 
